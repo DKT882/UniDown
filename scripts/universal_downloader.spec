@@ -19,7 +19,11 @@ hiddenimports = (
     ]
 )
 
-datas = collect_data_files("yt_dlp") + collect_data_files("gallery_dl")
+datas = (
+    collect_data_files("yt_dlp")
+    + collect_data_files("gallery_dl")
+    + [(str(project_root / "resources" / "icons"), "resources/icons")]
+)
 
 a = Analysis(
     [str(src_dir / "universal_downloader" / "__main__.py")],
@@ -42,6 +46,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="UniversalDownloader",
+    icon=str(project_root / "resources" / "icons" / "app_icon.ico"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

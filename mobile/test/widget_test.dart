@@ -14,10 +14,21 @@ void main() {
     expect(find.text('Search'), findsOneWidget);
   });
 
-  test('URL validator, filename sanitizer, and format parsing work cleanly', () {
+  test('URL validator, filename sanitizer, settings, and format parsing work cleanly', () {
     expect(MobileDownloadEngine.isValidHttpUrl('https://youtube.com/watch?v=1'), isTrue);
     expect(MobileDownloadEngine.isValidHttpUrl('ftp://example.com/a'), isFalse);
     expect(MobileDownloadEngine.sanitizeFilename('a<b>c:d.mp4'), 'a_b_c_d.mp4');
+
+    final settings = MobileSettings.fromJson({
+      'themeMode': 'dark',
+      'chunksPerDownload': 8,
+      'maxConcurrentDownloads': 3,
+      'speedLimitKbps': 512,
+    });
+    expect(settings.themeMode, ThemeMode.dark);
+    expect(settings.chunksPerDownload, 8);
+    expect(settings.maxConcurrentDownloads, 3);
+    expect(settings.speedLimitKbps, 512);
 
     final fmt = MobileFormatOption.fromJson({
       'format_id': '137+140',

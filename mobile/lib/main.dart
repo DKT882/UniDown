@@ -21,69 +21,127 @@ class UniversalDownloaderMobileApp extends StatefulWidget {
 
 class _UniversalDownloaderMobileAppState extends State<UniversalDownloaderMobileApp> {
   final MobileDownloadEngine _engine = MobileDownloadEngine();
-  ThemeMode _themeMode = ThemeMode.system;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_engine.initialize());
+  }
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Universal Downloader',
-      debugShowCheckedModeBanner: false,
-      themeMode: _themeMode,
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF155EEF),
-        brightness: Brightness.light,
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorSchemeSeed: const Color(0xFF528BFF),
-        brightness: Brightness.dark,
-        useMaterial3: true,
-      ),
-      home: MainShell(
-        engine: _engine,
-        themeMode: _themeMode,
-        onThemeChanged: (m) => setState(() => _themeMode = m),
-      ),
+    return StreamBuilder<void>(
+      stream: _engine.onChanged,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'Universal Downloader',
+          debugShowCheckedModeBanner: false,
+          themeMode: _engine.settings.themeMode,
+          theme: ThemeData(
+            colorSchemeSeed: const Color(0xFF155EEF),
+            brightness: Brightness.light,
+            useMaterial3: true,
+          ),
+          darkTheme: ThemeData(
+            colorSchemeSeed: const Color(0xFF528BFF),
+            brightness: Brightness.dark,
+            useMaterial3: true,
+          ),
+          home: MainShell(engine: _engine),
+        );
+      },
     );
   }
 }
 
 class MainShell extends StatefulWidget {
   final MobileDownloadEngine engine;
-  final ThemeMode themeMode;
-  final ValueChanged<ThemeMode> onThemeChanged;
 
-  const MainShell({
-    super.key,
-    required this.engine,
-    required this.themeMode,
-    required this.onThemeChanged,
-  });
+  const MainShell({super.key, required this.engine});
 
   @override
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
+class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   int _tabIndex = 0;
   final TextEditingController _urlController = TextEditingController();
+  final TextEditingController _searchController = TextEditingController();
   StreamSubscription<String>? _shareSub;
   StreamSubscription<void>? _engineSub;
 
   bool _analyzing = false;
+  bool _showErrorDetails = false;
   String? _errorText;
+  String? _errorDetails;
+
   MobileAnalysisResult? _analysisResult;
   String _selectedCategory = 'video_audio';
   MobileFormatOption? _selectedFormat;
+  bool _dlThumbnail = false;
+  bool _dlSubtitles = false;
+  bool _dlAutoCaptions = false;
+
+  // Playlist global choices
+  String _playlistGlobalCat = 'video_audio';
+  String _playlistGlobalQual = 'best';
+
+  // Download Manager filters & sorting
+  String _filterKey = 'ALL';
+  String _sortKey = 'queue';
+
+  // Settings tab state
+  int _settingsSubTab = 0;
+  Map<String, dynamic> _diagnostics = {};
+  late TextEditingController _proxyController;
+  late TextEditingController _templateController;
+  late TextEditingController _speedLimitController;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _proxyController = TextEditingController(text: widget.engine.settings.proxyUrl);
+    _templateController = TextEditingController(text: widget.engine.settings.filenameTemplate);
+    _speedLimitController =
+        TextEditingController(text: widget.engine.settings.speedLimitKbps.toString());
+
     _urlController.addListener(() => setState(() {}));
+    _searchController.addListener(() => setState(() {}));
     _engineSub = widget.engine.onChanged.listen((_) {
-      if (mounted) setState(() {});
+      if (mounted) {
+        _syncSettingsControllers();
+        setState(() {});
+      }
     });
     _initShareReceiver();
+    unawaited(_refreshDiagnostics());
+  }
+
+  void _syncSettingsControllers() {
+    final s = widget.engine.settings;
+    if (_proxyController.text != s.proxyUrl) _proxyController.text = s.proxyUrl;
+    if (_templateController.text != s.filenameTemplate) {
+      _templateController.text = s.filenameTemplate;
+    }
+    final spdStr = s.speedLimitKbps.toString();
+    if (_speedLimitController.text != spdStr) _speedLimitController.text = spdStr;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && widget.engine.settings.clipboardMonitoring) {
+      unawaited(_checkClipboardOnResume());
+    }
+  }
+
+  Future<void> _checkClipboardOnResume() async {
+    if (_analyzing) return;
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = (clip?.text ?? '').trim();
+    if (MobileDownloadEngine.isValidHttpUrl(text) && text != _urlController.text.trim()) {
+      setState(() => _urlController.text = text);
+    }
   }
 
   Future<void> _initShareReceiver() async {
@@ -102,15 +160,28 @@ class _MainShellState extends State<MainShell> {
       _tabIndex = 0;
       _urlController.text = url;
       _errorText = null;
+      _errorDetails = null;
     });
-    _analyzeUrl(url);
+    unawaited(_analyzeUrl(url));
+  }
+
+  Future<void> _refreshDiagnostics() async {
+    try {
+      final diag = await AndroidBridge.getDiagnostics();
+      if (mounted) setState(() => _diagnostics = diag);
+    } catch (_) {}
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _shareSub?.cancel();
     _engineSub?.cancel();
     _urlController.dispose();
+    _searchController.dispose();
+    _proxyController.dispose();
+    _templateController.dispose();
+    _speedLimitController.dispose();
     super.dispose();
   }
 
@@ -121,7 +192,10 @@ class _MainShellState extends State<MainShell> {
       final clip = await Clipboard.getData(Clipboard.kTextPlain);
       final clipText = (clip?.text ?? '').trim();
       if (!MobileDownloadEngine.isValidHttpUrl(clipText)) {
-        setState(() => _errorText = 'Clipboard does not contain a valid HTTP/HTTPS link.');
+        setState(() {
+          _errorText = 'Clipboard does not contain a valid HTTP or HTTPS link.';
+          _errorDetails = null;
+        });
         return;
       }
       _urlController.text = clipText;
@@ -133,33 +207,44 @@ class _MainShellState extends State<MainShell> {
 
   Future<void> _analyzeUrl(String url) async {
     if (!MobileDownloadEngine.isValidHttpUrl(url)) {
-      setState(() => _errorText = 'Please enter a valid HTTP or HTTPS URL.');
+      setState(() {
+        _errorText = 'Please enter a valid HTTP or HTTPS URL.';
+        _errorDetails = null;
+      });
       return;
     }
     setState(() {
       _analyzing = true;
       _errorText = null;
+      _errorDetails = null;
+      _showErrorDetails = false;
       _analysisResult = null;
       _selectedFormat = null;
+      _dlThumbnail = false;
+      _dlSubtitles = false;
+      _dlAutoCaptions = false;
     });
     try {
       final res = await widget.engine.analyzeUrl(url);
       if (!mounted) return;
       final defaultCat = _pickDefaultCategory(res.formats);
       final filtered = _formatsForCategory(res.formats, defaultCat);
+      final preferredFmt = _pickDefaultFormat(filtered, defaultCat);
       setState(() {
         _analyzing = false;
         _analysisResult = res;
         _selectedCategory = defaultCat;
-        _selectedFormat = filtered.isNotEmpty
-            ? filtered.first
-            : (res.formats.isNotEmpty ? res.formats.first : null);
+        _selectedFormat = preferredFmt;
+        _playlistGlobalCat = 'video_audio';
+        _playlistGlobalQual = widget.engine.settings.defaultVideoQuality;
       });
     } catch (e) {
       if (!mounted) return;
+      final msg = e.toString().replaceFirst('Exception: ', '');
       setState(() {
         _analyzing = false;
-        _errorText = e.toString().replaceFirst('Exception: ', '');
+        _errorText = msg;
+        _errorDetails = e.toString();
       });
     }
   }
@@ -169,6 +254,23 @@ class _MainShellState extends State<MainShell> {
     if (formats.any((f) => f.category == 'audio')) return 'audio';
     if (formats.any((f) => f.category == 'video_only')) return 'video_only';
     return 'original';
+  }
+
+  MobileFormatOption? _pickDefaultFormat(List<MobileFormatOption> filtered, String cat) {
+    if (filtered.isEmpty) return null;
+    if (cat == 'video_audio' || cat == 'video_only') {
+      final pref = widget.engine.settings.defaultVideoQuality;
+      if (pref != 'best') {
+        final targetH = int.tryParse(pref.replaceAll('p', ''));
+        if (targetH != null) {
+          for (final f in filtered) {
+            final h = int.tryParse((f.resolution ?? '').replaceAll('p', ''));
+            if (h != null && h <= targetH) return f;
+          }
+        }
+      }
+    }
+    return filtered.first;
   }
 
   static List<MobileFormatOption> _formatsForCategory(
@@ -200,13 +302,50 @@ class _MainShellState extends State<MainShell> {
       thumbnailUrl: res.thumbnailUrl,
       totalBytes: fmt.filesizeBytes,
     );
+
+    if (_dlThumbnail && res.thumbnailUrl != null) {
+      await widget.engine.enqueue(
+        sourceUrl: res.thumbnailUrl!,
+        downloadUrl: res.thumbnailUrl!,
+        filename: '${safeTitle}_thumb.jpg',
+        contentType: 'image',
+        platform: res.platform,
+      );
+    }
+
+    if (_dlSubtitles) {
+      final manual = res.subtitles.where((s) => !s.isAuto).take(1);
+      for (final sub in manual) {
+        await widget.engine.enqueue(
+          sourceUrl: sub.url,
+          downloadUrl: sub.url,
+          filename: '$safeTitle.${sub.language}.${sub.ext}',
+          contentType: 'document',
+          platform: res.platform,
+        );
+      }
+    }
+
+    if (_dlAutoCaptions) {
+      final auto = res.subtitles.where((s) => s.isAuto).take(1);
+      for (final sub in auto) {
+        await widget.engine.enqueue(
+          sourceUrl: sub.url,
+          downloadUrl: sub.url,
+          filename: '$safeTitle.${sub.language}.auto.${sub.ext}',
+          contentType: 'document',
+          platform: res.platform,
+        );
+      }
+    }
+
     if (!mounted) return;
     setState(() {
       _analysisResult = null;
       _tabIndex = 1;
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Started downloading $filename')),
+      SnackBar(content: Text('Added $filename to download queue')),
     );
   }
 
@@ -225,30 +364,46 @@ class _MainShellState extends State<MainShell> {
           contentType: 'image',
           platform: res.platform,
           thumbnailUrl: item.thumbnailUrl,
+          playlistTitle: res.title,
         );
       }
     } else {
       for (final item in selected) {
         try {
           final itemRes = await widget.engine.analyzeUrl(item.url);
-          final preferred = _formatsForCategory(itemRes.formats, 'video_audio');
-          final fmt = preferred.isNotEmpty
-              ? preferred.first
-              : (itemRes.formats.isNotEmpty ? itemRes.formats.first : null);
-          if (fmt != null) {
-            final name = '${MobileDownloadEngine.sanitizeFilename(itemRes.title)}.${fmt.ext}';
+          final cat = item.overrideCategory ?? _playlistGlobalCat;
+          final qual = item.overrideQuality ?? _playlistGlobalQual;
+          var list = _formatsForCategory(itemRes.formats, cat);
+          if (list.isEmpty) list = itemRes.formats;
+          MobileFormatOption? chosen;
+          if (qual != 'best') {
+            final targetH = int.tryParse(qual.replaceAll('p', ''));
+            if (targetH != null) {
+              for (final f in list) {
+                final h = int.tryParse((f.resolution ?? '').replaceAll('p', ''));
+                if (h != null && h <= targetH) {
+                  chosen = f;
+                  break;
+                }
+              }
+            }
+          }
+          chosen ??= list.isNotEmpty ? list.first : null;
+          if (chosen != null) {
+            final name = '${MobileDownloadEngine.sanitizeFilename(itemRes.title)}.${chosen.ext}';
             await widget.engine.enqueue(
               sourceUrl: item.url,
-              downloadUrl: fmt.mediaUrl,
-              audioDownloadUrl: fmt.audioMediaUrl,
-              muxFormat: fmt.muxFormat,
-              httpHeaders: fmt.httpHeaders,
-              audioHttpHeaders: fmt.audioHttpHeaders,
+              downloadUrl: chosen.mediaUrl,
+              audioDownloadUrl: chosen.audioMediaUrl,
+              muxFormat: chosen.muxFormat,
+              httpHeaders: chosen.httpHeaders,
+              audioHttpHeaders: chosen.audioHttpHeaders,
               filename: name,
-              contentType: itemRes.contentType,
+              contentType: chosen.category == 'audio' ? 'audio' : itemRes.contentType,
               platform: itemRes.platform,
               thumbnailUrl: itemRes.thumbnailUrl,
-              totalBytes: fmt.filesizeBytes,
+              playlistTitle: res.title,
+              totalBytes: chosen.filesizeBytes,
             );
           }
         } catch (_) {}
@@ -268,6 +423,8 @@ class _MainShellState extends State<MainShell> {
         .where((t) =>
             t.status == MobileDownloadStatus.downloading ||
             t.status == MobileDownloadStatus.queued ||
+            t.status == MobileDownloadStatus.retrying ||
+            t.status == MobileDownloadStatus.waitingForNetwork ||
             t.status == MobileDownloadStatus.merging)
         .length;
 
@@ -332,7 +489,7 @@ class _MainShellState extends State<MainShell> {
               ),
               const SizedBox(height: 6),
               Text(
-                'Paste a link or tap Share in any Android app to send it here.',
+                'Paste a link or tap Share in any Android app to analyze & download.',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -373,7 +530,7 @@ class _MainShellState extends State<MainShell> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    const Text('Analyzing link...'),
+                    const Text('Analyzing link & discovering formats...'),
                     const SizedBox(width: 12),
                     TextButton(
                       onPressed: () => setState(() => _analyzing = false),
@@ -389,6 +546,24 @@ class _MainShellState extends State<MainShell> {
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
+                if (_errorDetails != null && _errorDetails != _errorText) ...[
+                  TextButton(
+                    onPressed: () => setState(() => _showErrorDetails = !_showErrorDetails),
+                    child: Text(_showErrorDetails ? 'Hide details' : 'Show details'),
+                  ),
+                  if (_showErrorDetails)
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: SelectableText(
+                        _errorDetails!,
+                        style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                      ),
+                    ),
+                ],
               ],
             ],
           ),
@@ -400,6 +575,7 @@ class _MainShellState extends State<MainShell> {
   Widget _buildPreviewView(MobileAnalysisResult res) {
     if (res.isCollection) {
       final selectedCount = res.items.where((i) => i.selected && i.isAvailable).length;
+      final isGallery = res.contentType == 'gallery';
       return Column(
         children: [
           ListTile(
@@ -409,8 +585,51 @@ class _MainShellState extends State<MainShell> {
             title: Text(res.title, maxLines: 2, overflow: TextOverflow.ellipsis),
             subtitle: Text('${res.platform} • ${res.items.length} items'),
           ),
+          if (!isGallery)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _playlistGlobalCat,
+                      decoration: const InputDecoration(
+                        labelText: 'Global Type',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 'video_audio', child: Text('Video + Audio')),
+                        DropdownMenuItem(value: 'audio', child: Text('Audio Only')),
+                        DropdownMenuItem(value: 'video_only', child: Text('Video Only')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _playlistGlobalCat = v);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _playlistGlobalQual,
+                      decoration: const InputDecoration(
+                        labelText: 'Quality',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const ['best', '2160p', '1440p', '1080p', '720p', '480p', '360p']
+                          .map((q) => DropdownMenuItem(value: q, child: Text(q)))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setState(() => _playlistGlobalQual = v);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
               children: [
                 TextButton(
@@ -437,14 +656,30 @@ class _MainShellState extends State<MainShell> {
               itemCount: res.items.length,
               itemBuilder: (context, idx) {
                 final item = res.items[idx];
+                final overrideTxt = (item.overrideCategory != null || item.overrideQuality != null)
+                    ? ' [Override: ${item.overrideQuality ?? _playlistGlobalQual}]'
+                    : '';
                 return CheckboxListTile(
                   value: item.isAvailable && item.selected,
                   onChanged: item.isAvailable
                       ? (v) => setState(() => item.selected = v ?? false)
                       : null,
-                  title: Text('#${item.index} ${item.title}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  secondary: (!isGallery && item.isAvailable)
+                      ? IconButton(
+                          icon: const Icon(Icons.tune),
+                          tooltip: 'Override quality/type',
+                          onPressed: () => _openItemOverrideDialog(item),
+                        )
+                      : null,
+                  title: Text(
+                    '#${item.index} ${item.title}$overrideTxt',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   subtitle: item.isAvailable
-                      ? null
+                      ? (item.durationSeconds != null
+                          ? Text(_formatDuration(item.durationSeconds!))
+                          : null)
                       : Text(item.unavailableReason ?? 'Unavailable'),
                 );
               },
@@ -482,6 +717,11 @@ class _MainShellState extends State<MainShell> {
     final fmt = activeFormats.contains(_selectedFormat)
         ? _selectedFormat
         : (activeFormats.isNotEmpty ? activeFormats.first : null);
+    final destSub = MobileDownloadEngine.subfolderForContentType(
+      fmt?.category == 'audio' ? 'audio' : res.contentType,
+      autoCategorize: widget.engine.settings.autoCategorize,
+      createPlaylistFolders: widget.engine.settings.createPlaylistFolders,
+    );
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -503,9 +743,14 @@ class _MainShellState extends State<MainShell> {
           res.title,
           style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
         ),
-        if (res.uploader != null) ...[
+        if (res.uploader != null || res.durationSeconds != null) ...[
           const SizedBox(height: 4),
-          Text('Creator: ${res.uploader}'),
+          Text(
+            [
+              if (res.uploader != null) 'Creator: ${res.uploader}',
+              if (res.durationSeconds != null) 'Duration: ${_formatDuration(res.durationSeconds!)}',
+            ].join('  •  '),
+          ),
         ],
         const SizedBox(height: 16),
         if (availableCats.length > 1) ...[
@@ -525,7 +770,7 @@ class _MainShellState extends State<MainShell> {
                   final list = _formatsForCategory(res.formats, key);
                   setState(() {
                     _selectedCategory = key;
-                    _selectedFormat = list.isNotEmpty ? list.first : null;
+                    _selectedFormat = _pickDefaultFormat(list, key);
                   });
                 },
               );
@@ -561,8 +806,45 @@ class _MainShellState extends State<MainShell> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
+          if (_selectedCategory == 'audio') ...[
+            const SizedBox(height: 8),
+            Text(
+              'Note: Original source bitrate is preserved; converting to a higher bitrate does not increase original quality.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
         ],
-        const SizedBox(height: 22),
+        if (res.thumbnailUrl != null || res.hasManualSubtitles || res.hasAutoCaptions) ...[
+          const SizedBox(height: 14),
+          const Text('Additional Options', style: TextStyle(fontWeight: FontWeight.w600)),
+          if (res.thumbnailUrl != null)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Download thumbnail'),
+              value: _dlThumbnail,
+              onChanged: (v) => setState(() => _dlThumbnail = v ?? false),
+            ),
+          if (res.hasManualSubtitles)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Download subtitles'),
+              value: _dlSubtitles,
+              onChanged: (v) => setState(() => _dlSubtitles = v ?? false),
+            ),
+          if (res.hasAutoCaptions)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Download automatic captions'),
+              value: _dlAutoCaptions,
+              onChanged: (v) => setState(() => _dlAutoCaptions = v ?? false),
+            ),
+        ],
+        const SizedBox(height: 10),
+        Text(
+          'Save to: Downloads/UniversalDownloader${destSub.isNotEmpty ? "/$destSub" : ""}',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const SizedBox(height: 18),
         SizedBox(
           height: 48,
           child: FilledButton.icon(
@@ -575,130 +857,586 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
-  Widget _buildDownloadsTab() {
-    if (widget.engine.tasks.isEmpty) {
-      return const Center(child: Text('No downloads yet. Share or paste a link to begin.'));
-    }
-    return ListView.builder(
-      padding: const EdgeInsets.all(12),
-      itemCount: widget.engine.tasks.length,
-      itemBuilder: (context, idx) {
-        final t = widget.engine.tasks[idx];
-        return Card(
-          margin: const EdgeInsets.only(bottom: 10),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+  Future<void> _openItemOverrideDialog(MobilePlaylistItem item) async {
+    var cat = item.overrideCategory ?? _playlistGlobalCat;
+    var qual = item.overrideQuality ?? _playlistGlobalQual;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            title: Text('Override #${item.index}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Text(t.filename, style: const TextStyle(fontWeight: FontWeight.bold)),
-                const SizedBox(height: 4),
-                Text(
-                  '${t.status.name.toUpperCase()} • ${t.statusNote ?? t.platform}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
-                LinearProgressIndicator(value: t.totalBytes != null ? t.progress : null),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Text(
-                      t.totalBytes != null
-                          ? '${_formatBytes(t.downloadedBytes)} / ${_formatBytes(t.totalBytes!)}'
-                          : _formatBytes(t.downloadedBytes),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const Spacer(),
-                    if (t.status == MobileDownloadStatus.downloading)
-                      IconButton(
-                        icon: const Icon(Icons.pause),
-                        onPressed: () => widget.engine.pause(t.id),
-                      ),
-                    if (t.status == MobileDownloadStatus.paused)
-                      IconButton(
-                        icon: const Icon(Icons.play_arrow),
-                        onPressed: () => widget.engine.resume(t.id),
-                      ),
-                    if (t.status == MobileDownloadStatus.failed)
-                      IconButton(
-                        icon: const Icon(Icons.refresh),
-                        onPressed: () => widget.engine.retry(t.id),
-                      ),
-                    if (t.status != MobileDownloadStatus.completed &&
-                        t.status != MobileDownloadStatus.cancelled)
-                      IconButton(
-                        icon: const Icon(Icons.cancel_outlined),
-                        onPressed: () => widget.engine.cancel(t.id),
-                      ),
-                    if (t.status == MobileDownloadStatus.completed ||
-                        t.status == MobileDownloadStatus.cancelled ||
-                        t.status == MobileDownloadStatus.failed)
-                      IconButton(
-                        icon: const Icon(Icons.delete_outline),
-                        onPressed: () => widget.engine.remove(t.id),
-                      ),
+                DropdownButtonFormField<String>(
+                  initialValue: cat,
+                  decoration: const InputDecoration(labelText: 'Type'),
+                  items: const [
+                    DropdownMenuItem(value: 'video_audio', child: Text('Video + Audio')),
+                    DropdownMenuItem(value: 'audio', child: Text('Audio Only')),
+                    DropdownMenuItem(value: 'video_only', child: Text('Video Only')),
                   ],
+                  onChanged: (v) => setDlg(() => cat = v ?? cat),
                 ),
-                if (t.errorMessage != null)
-                  Text(
-                    t.errorMessage!,
-                    style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12),
-                  ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: qual,
+                  decoration: const InputDecoration(labelText: 'Quality'),
+                  items: const ['best', '2160p', '1440p', '1080p', '720p', '480p', '360p']
+                      .map((q) => DropdownMenuItem(value: q, child: Text(q)))
+                      .toList(),
+                  onChanged: (v) => setDlg(() => qual = v ?? qual),
+                ),
               ],
             ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              FilledButton(
+                onPressed: () {
+                  setState(() {
+                    item.overrideCategory = cat;
+                    item.overrideQuality = qual;
+                  });
+                  Navigator.pop(ctx);
+                },
+                child: const Text('Apply'),
+              ),
+            ],
           ),
         );
       },
     );
   }
 
-  Widget _buildSettingsTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
+  Widget _buildDownloadsTab() {
+    final q = _searchController.text.trim().toLowerCase();
+    final filtered = widget.engine.tasks.where((t) {
+      final matchesFilter = _filterKey == 'ALL' ||
+          (_filterKey == 'PROCESSING' &&
+              (t.status == MobileDownloadStatus.merging ||
+                  t.status == MobileDownloadStatus.retrying)) ||
+          t.status.name.toUpperCase() == _filterKey;
+      final matchesQuery = q.isEmpty ||
+          t.filename.toLowerCase().contains(q) ||
+          t.platform.toLowerCase().contains(q) ||
+          t.sourceUrl.toLowerCase().contains(q);
+      return matchesFilter && matchesQuery;
+    }).toList();
+
+    if (_sortKey == 'newest') {
+      filtered.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    } else if (_sortKey == 'title') {
+      filtered.sort((a, b) => a.filename.toLowerCase().compareTo(b.filename.toLowerCase()));
+    } else if (_sortKey == 'status') {
+      filtered.sort((a, b) => a.status.name.compareTo(b.status.name));
+    } else {
+      filtered.sort((a, b) => a.queueOrder.compareTo(b.queueOrder));
+    }
+
+    const filters = [
+      ('ALL', 'All'),
+      ('DOWNLOADING', 'Downloading'),
+      ('QUEUED', 'Queued'),
+      ('PAUSED', 'Paused'),
+      ('WAITINGFORNETWORK', 'Waiting'),
+      ('PROCESSING', 'Processing'),
+      ('COMPLETED', 'Completed'),
+      ('FAILED', 'Failed'),
+      ('CANCELLED', 'Cancelled'),
+    ];
+
+    return Column(
       children: [
-        ListTile(
-          title: const Text('Theme'),
-          trailing: DropdownButton<ThemeMode>(
-            value: widget.themeMode,
-            onChanged: (m) {
-              if (m != null) widget.onThemeChanged(m);
-            },
-            items: const [
-              DropdownMenuItem(value: ThemeMode.system, child: Text('System')),
-              DropdownMenuItem(value: ThemeMode.light, child: Text('Light')),
-              DropdownMenuItem(value: ThemeMode.dark, child: Text('Dark')),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    hintText: 'Search downloads...',
+                    prefixIcon: const Icon(Icons.search),
+                    isDense: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.sort),
+                tooltip: 'Sort',
+                onSelected: (v) => setState(() => _sortKey = v),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'queue', child: Text('Queue Order')),
+                  PopupMenuItem(value: 'newest', child: Text('Newest First')),
+                  PopupMenuItem(value: 'title', child: Text('Title A-Z')),
+                  PopupMenuItem(value: 'status', child: Text('Status')),
+                ],
+              ),
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.more_vert),
+                tooltip: 'Batch Actions',
+                onSelected: (act) {
+                  if (act == 'pause_all') widget.engine.pauseAll();
+                  if (act == 'resume_all') widget.engine.resumeAll();
+                  if (act == 'cancel_all') widget.engine.cancelAll();
+                  if (act == 'clear_done') widget.engine.clearFinished();
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'pause_all', child: Text('Pause All')),
+                  PopupMenuItem(value: 'resume_all', child: Text('Resume All')),
+                  PopupMenuItem(value: 'cancel_all', child: Text('Cancel All')),
+                  PopupMenuItem(value: 'clear_done', child: Text('Clear Finished')),
+                ],
+              ),
             ],
           ),
         ),
-        ListTile(
-          title: const Text('Concurrent Chunks per Download'),
-          trailing: DropdownButton<int>(
-            value: widget.engine.chunksPerDownload,
-            onChanged: (c) {
-              if (c != null) setState(() => widget.engine.chunksPerDownload = c);
-            },
-            items: const [1, 2, 4, 8]
-                .map((c) => DropdownMenuItem(value: c, child: Text('$c chunks')))
-                .toList(),
+        SizedBox(
+          height: 42,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            children: filters.map((f) {
+              return Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: FilterChip(
+                  label: Text(f.$2),
+                  selected: _filterKey == f.$1,
+                  onSelected: (_) => setState(() => _filterKey = f.$1),
+                ),
+              );
+            }).toList(),
           ),
         ),
-        ListTile(
-          title: const Text('Max Simultaneous Downloads'),
-          trailing: DropdownButton<int>(
-            value: widget.engine.maxConcurrentDownloads,
-            onChanged: (n) {
-              if (n != null) setState(() => widget.engine.maxConcurrentDownloads = n);
-            },
-            items: const [1, 2, 3, 4]
-                .map((n) => DropdownMenuItem(value: n, child: Text('$n tasks')))
-                .toList(),
+        Expanded(
+          child: filtered.isEmpty
+              ? const Center(child: Text('No downloads match the current filter.'))
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: filtered.length,
+                  itemBuilder: (context, idx) => _buildTaskCard(filtered[idx]),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTaskCard(MobileDownloadTask t) {
+    final speedStr = t.speedBps > 0 ? '${_formatBytes(t.speedBps.round())}/s' : '0 B/s';
+    final etaStr = t.etaSeconds != null ? _formatDuration(t.etaSeconds!.toDouble()) : '--:--';
+    final connStr = t.activeConnections > 0 ? ' • ${t.activeConnections} conn' : '';
+    final metrics = [
+      if (t.totalBytes != null) '${(t.progress * 100).toStringAsFixed(1)}%',
+      t.totalBytes != null
+          ? '${_formatBytes(t.downloadedBytes)} / ${_formatBytes(t.totalBytes!)}'
+          : _formatBytes(t.downloadedBytes),
+      speedStr,
+      'ETA $etaStr$connStr',
+    ].join(' • ');
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(t.filename, style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            Text(
+              '${t.status.name.toUpperCase()} • ${t.statusNote ?? t.platform}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            LinearProgressIndicator(value: t.totalBytes != null ? t.progress : null),
+            const SizedBox(height: 6),
+            Text(metrics, style: Theme.of(context).textTheme.bodySmall),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (t.status == MobileDownloadStatus.downloading ||
+                    t.status == MobileDownloadStatus.queued ||
+                    t.status == MobileDownloadStatus.waitingForNetwork)
+                  IconButton(
+                    icon: const Icon(Icons.pause),
+                    tooltip: 'Pause',
+                    onPressed: () => widget.engine.pause(t.id),
+                  ),
+                if (t.status == MobileDownloadStatus.paused ||
+                    t.status == MobileDownloadStatus.waitingForNetwork)
+                  IconButton(
+                    icon: const Icon(Icons.play_arrow),
+                    tooltip: 'Resume',
+                    onPressed: () => widget.engine.resume(t.id),
+                  ),
+                if (t.status == MobileDownloadStatus.failed)
+                  IconButton(
+                    icon: const Icon(Icons.refresh),
+                    tooltip: 'Retry',
+                    onPressed: () => widget.engine.retry(t.id),
+                  ),
+                if (t.status == MobileDownloadStatus.completed && t.openTargetUri != null)
+                  IconButton(
+                    icon: const Icon(Icons.open_in_new),
+                    tooltip: 'Open File',
+                    onPressed: () => AndroidBridge.openFile(t.openTargetUri!, t.filename),
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.link),
+                  tooltip: 'Copy Source URL',
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: t.sourceUrl));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Source URL copied')),
+                    );
+                  },
+                ),
+                if (t.status != MobileDownloadStatus.completed &&
+                    t.status != MobileDownloadStatus.cancelled)
+                  IconButton(
+                    icon: const Icon(Icons.cancel_outlined),
+                    tooltip: 'Cancel',
+                    onPressed: () => widget.engine.cancel(t.id),
+                  ),
+                if (t.status == MobileDownloadStatus.completed ||
+                    t.status == MobileDownloadStatus.cancelled ||
+                    t.status == MobileDownloadStatus.failed)
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline),
+                    tooltip: 'Remove from history',
+                    onPressed: () => widget.engine.remove(t.id),
+                  ),
+              ],
+            ),
+            if (t.errorMessage != null)
+              InkWell(
+                onTap: () {
+                  if (t.errorDetails == null) return;
+                  showDialog<void>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('Diagnostics'),
+                      content: SingleChildScrollView(child: SelectableText(t.errorDetails!)),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))
+                      ],
+                    ),
+                  );
+                },
+                child: Text(
+                  '${t.errorMessage!} (tap for details)',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSettingsTab() {
+    final s = widget.engine.settings;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: SegmentedButton<int>(
+            segments: const [
+              ButtonSegment(value: 0, label: Text('General')),
+              ButtonSegment(value: 1, label: Text('Downloads')),
+              ButtonSegment(value: 2, label: Text('Advanced')),
+            ],
+            selected: {_settingsSubTab},
+            onSelectionChanged: (sel) => setState(() => _settingsSubTab = sel.first),
           ),
         ),
-        const Divider(),
-        const ListTile(
-          title: Text('Android Share Sheet Integration'),
-          subtitle: Text(
-            'Tap the Share icon in YouTube, Chrome, Instagram, TikTok, or any app and choose Universal Downloader to analyze and download directly.',
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.all(14),
+            children: [
+              if (_settingsSubTab == 0) ...[
+                ListTile(
+                  title: const Text('Theme'),
+                  trailing: DropdownButton<ThemeMode>(
+                    value: s.themeMode,
+                    onChanged: (m) {
+                      if (m != null) {
+                        s.themeMode = m;
+                        unawaited(widget.engine.saveSettings(s));
+                      }
+                    },
+                    items: const [
+                      DropdownMenuItem(value: ThemeMode.system, child: Text('System')),
+                      DropdownMenuItem(value: ThemeMode.light, child: Text('Light')),
+                      DropdownMenuItem(value: ThemeMode.dark, child: Text('Dark')),
+                    ],
+                  ),
+                ),
+                SwitchListTile(
+                  title: const Text('Auto-categorize downloads'),
+                  subtitle: const Text('Organize into Videos, Audio, Images, Documents, Archives'),
+                  value: s.autoCategorize,
+                  onChanged: (v) {
+                    s.autoCategorize = v;
+                    unawaited(widget.engine.saveSettings(s));
+                  },
+                ),
+                SwitchListTile(
+                  title: const Text('Playlist & gallery subfolders'),
+                  value: s.createPlaylistFolders,
+                  onChanged: (v) {
+                    s.createPlaylistFolders = v;
+                    unawaited(widget.engine.saveSettings(s));
+                  },
+                ),
+                ListTile(
+                  title: const Text('Duplicate filenames'),
+                  trailing: DropdownButton<String>(
+                    value: s.duplicatePolicy,
+                    onChanged: (v) {
+                      if (v != null) {
+                        s.duplicatePolicy = v;
+                        unawaited(widget.engine.saveSettings(s));
+                      }
+                    },
+                    items: const [
+                      DropdownMenuItem(value: 'rename', child: Text('Rename auto')),
+                      DropdownMenuItem(value: 'skip', child: Text('Skip existing')),
+                      DropdownMenuItem(value: 'ask', child: Text('Ask')),
+                    ],
+                  ),
+                ),
+                SwitchListTile(
+                  title: const Text('Clipboard monitoring'),
+                  subtitle: const Text('Auto-fill URL when returning to app (off by default)'),
+                  value: s.clipboardMonitoring,
+                  onChanged: (v) {
+                    s.clipboardMonitoring = v;
+                    unawaited(widget.engine.saveSettings(s));
+                  },
+                ),
+                SwitchListTile(
+                  title: const Text('Download notifications'),
+                  value: s.notificationsEnabled,
+                  onChanged: (v) {
+                    s.notificationsEnabled = v;
+                    unawaited(widget.engine.saveSettings(s));
+                  },
+                ),
+              ],
+              if (_settingsSubTab == 1) ...[
+                ListTile(
+                  title: const Text('Max simultaneous downloads'),
+                  trailing: DropdownButton<int>(
+                    value: s.maxConcurrentDownloads,
+                    onChanged: (n) {
+                      if (n != null) {
+                        s.maxConcurrentDownloads = n;
+                        unawaited(widget.engine.saveSettings(s));
+                      }
+                    },
+                    items: List.generate(8, (i) => i + 1)
+                        .map((n) => DropdownMenuItem(value: n, child: Text('$n tasks')))
+                        .toList(),
+                  ),
+                ),
+                ListTile(
+                  title: const Text('Concurrent chunks per download'),
+                  trailing: DropdownButton<int>(
+                    value: s.chunksPerDownload,
+                    onChanged: (c) {
+                      if (c != null) {
+                        s.chunksPerDownload = c;
+                        unawaited(widget.engine.saveSettings(s));
+                      }
+                    },
+                    items: const [1, 2, 4, 8, 16]
+                        .map((c) => DropdownMenuItem(value: c, child: Text('$c chunks')))
+                        .toList(),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: TextField(
+                    controller: _speedLimitController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Speed limit (KB/s, 0 = unlimited)',
+                      border: OutlineInputBorder(),
+                    ),
+                    onSubmitted: (val) {
+                      s.speedLimitKbps = int.tryParse(val.trim()) ?? 0;
+                      unawaited(widget.engine.saveSettings(s));
+                    },
+                  ),
+                ),
+                ListTile(
+                  title: const Text('Default video quality'),
+                  trailing: DropdownButton<String>(
+                    value: s.defaultVideoQuality,
+                    onChanged: (q) {
+                      if (q != null) {
+                        s.defaultVideoQuality = q;
+                        unawaited(widget.engine.saveSettings(s));
+                      }
+                    },
+                    items: const ['best', '4320p', '2160p', '1440p', '1080p', '720p', '480p', '360p', '240p', '144p']
+                        .map((q) => DropdownMenuItem(value: q, child: Text(q)))
+                        .toList(),
+                  ),
+                ),
+                ListTile(
+                  title: const Text('Default audio format'),
+                  trailing: DropdownButton<String>(
+                    value: s.defaultAudioFormat,
+                    onChanged: (f) {
+                      if (f != null) {
+                        s.defaultAudioFormat = f;
+                        unawaited(widget.engine.saveSettings(s));
+                      }
+                    },
+                    items: const ['original', 'mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus']
+                        .map((f) => DropdownMenuItem(value: f, child: Text(f.toUpperCase())))
+                        .toList(),
+                  ),
+                ),
+                ListTile(
+                  title: const Text('Max retry attempts'),
+                  trailing: DropdownButton<int>(
+                    value: s.maxRetries,
+                    onChanged: (r) {
+                      if (r != null) {
+                        s.maxRetries = r;
+                        unawaited(widget.engine.saveSettings(s));
+                      }
+                    },
+                    items: const [0, 1, 3, 5, 10, 15, 20]
+                        .map((r) => DropdownMenuItem(value: r, child: Text('$r')))
+                        .toList(),
+                  ),
+                ),
+                ListTile(
+                  title: const Text('Connection timeout'),
+                  trailing: DropdownButton<int>(
+                    value: s.connectionTimeoutSeconds,
+                    onChanged: (t) {
+                      if (t != null) {
+                        s.connectionTimeoutSeconds = t;
+                        unawaited(widget.engine.saveSettings(s));
+                      }
+                    },
+                    items: const [10, 20, 30, 60, 90]
+                        .map((t) => DropdownMenuItem(value: t, child: Text('${t}s')))
+                        .toList(),
+                  ),
+                ),
+                SwitchListTile(
+                  title: const Text('Auto-resume on startup'),
+                  value: s.autoResumeOnStartup,
+                  onChanged: (v) {
+                    s.autoResumeOnStartup = v;
+                    unawaited(widget.engine.saveSettings(s));
+                  },
+                ),
+                ListTile(
+                  title: const Text('Quality fallback'),
+                  trailing: DropdownButton<String>(
+                    value: s.qualityFallback,
+                    onChanged: (f) {
+                      if (f != null) {
+                        s.qualityFallback = f;
+                        unawaited(widget.engine.saveSettings(s));
+                      }
+                    },
+                    items: const [
+                      DropdownMenuItem(value: 'closest_lower', child: Text('Closest lower')),
+                      DropdownMenuItem(value: 'closest_any', child: Text('Closest available')),
+                    ],
+                  ),
+                ),
+              ],
+              if (_settingsSubTab == 2) ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                  child: TextField(
+                    controller: _proxyController,
+                    decoration: const InputDecoration(
+                      labelText: 'HTTP Proxy URL (optional)',
+                      hintText: 'http://127.0.0.1:8080',
+                      border: OutlineInputBorder(),
+                    ),
+                    onSubmitted: (val) {
+                      s.proxyUrl = val.trim();
+                      unawaited(widget.engine.saveSettings(s));
+                    },
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () async {
+                          final count = await widget.engine.clearUnusedCache();
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Cleared $count unused cache folder(s)')),
+                          );
+                        },
+                        child: const Text('Clear Unused Cache'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () async {
+                          await widget.engine.saveSettings(MobileSettings());
+                          await _refreshDiagnostics();
+                        },
+                        child: const Text('Reset Defaults'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                const Text('Diagnostics', style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    [
+                      'App Version: 1.0.02',
+                      'Android: ${_diagnostics['android_release'] ?? 'Android'} (SDK ${_diagnostics['android_sdk'] ?? '?'})',
+                      'CPU ABI: ${_diagnostics['abi'] ?? 'arm64-v8a'}',
+                      'Python: ${_diagnostics['python'] ?? '3.12'}',
+                      'yt-dlp: ${_diagnostics['yt_dlp'] ?? 'bundled'}',
+                      'gallery-dl: ${_diagnostics['gallery_dl'] ?? 'bundled'}',
+                      'Muxer: ${_diagnostics['media_muxer'] ?? 'Android MediaMuxer'}',
+                    ].join('\n'),
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () {
+                    s.proxyUrl = _proxyController.text.trim();
+                    s.speedLimitKbps = int.tryParse(_speedLimitController.text.trim()) ?? 0;
+                    unawaited(widget.engine.saveSettings(s));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Settings saved')),
+                    );
+                  },
+                  child: const Text('Save Advanced Settings'),
+                ),
+              ],
+            ],
           ),
         ),
       ],
@@ -710,5 +1448,14 @@ class _MainShellState extends State<MainShell> {
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
     if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+
+  static String _formatDuration(double seconds) {
+    final total = seconds.round();
+    final h = total ~/ 3600;
+    final m = (total % 3600) ~/ 60;
+    final s = total % 60;
+    if (h > 0) return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 }

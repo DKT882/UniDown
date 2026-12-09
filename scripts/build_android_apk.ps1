@@ -20,5 +20,8 @@ if (-not $env:ANDROID_HOME) {
 
 Set-Location $MobileDir
 flutter build apk --release --target-platform android-arm64,android-x64
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
 Write-Host "APK built at: $MobileDir\build\app\outputs\flutter-apk\app-release.apk"
 

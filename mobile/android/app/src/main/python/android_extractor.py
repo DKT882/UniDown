@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from urllib.parse import urlparse
 
 import certifi
@@ -41,6 +42,30 @@ def _clean_headers(raw_headers):
     return {str(k): str(v) for k, v in raw_headers.items() if v is not None}
 
 
+def _extract_subtitles(info):
+    tracks = []
+    for is_auto, key in ((False, "subtitles"), (True, "automatic_captions")):
+        raw = info.get(key) or {}
+        if not isinstance(raw, dict):
+            continue
+        for lang, entries in raw.items():
+            if not entries or not isinstance(entries, list):
+                continue
+            first = entries[0] if isinstance(entries[0], dict) else {}
+            if not first.get("url"):
+                continue
+            tracks.append(
+                {
+                    "language": str(lang),
+                    "language_name": str(first.get("name") or lang),
+                    "ext": str(first.get("ext") or "vtt"),
+                    "is_auto": is_auto,
+                    "url": str(first["url"]),
+                }
+            )
+    return tracks
+
+
 def _build_format_entry(
     *,
     format_id,
@@ -67,7 +92,7 @@ def _build_format_entry(
         "format_id": str(format_id),
         "ext": str(ext),
         "quality_label": str(quality_label),
-        "category": category,  # video_audio | audio | video_only
+        "category": category,
         "resolution": resolution,
         "height": height,
         "fps": fps,
@@ -100,13 +125,10 @@ def _normalize_ytdlp_media(url, info, platform):
         media_url = fmt.get("url")
         ext = str(fmt.get("ext") or info.get("ext") or "mp4").lower()
         protocol = str(fmt.get("protocol") or "").lower()
-        # Skip non-HTTP manifests like m3u8/mpd that raw HTTP range downloader cannot fetch directly
-        # unless there are no direct HTTP streams; still keep https/http direct media URLs first.
         if not media_url or (not has_video and not has_audio):
             continue
-        if ext == "mhtml" or "m3u8" in protocol or "dash" in protocol:
-            if not media_url.startswith("http"):
-                continue
+        if ext == "mhtml" or ("m3u8" in protocol or "dash" in protocol) and not media_url.startswith("http"):
+            continue
 
         height = _safe_int(fmt.get("height"))
         res = f"{height}p" if height else None
@@ -141,7 +163,6 @@ def _normalize_ytdlp_media(url, info, platform):
         elif has_audio and not has_video:
             audio_only_streams.append(item)
 
-    # Filter out manifest-only entries if direct HTTP streams exist
     if any(not s["is_manifest"] for s in video_only_streams):
         video_only_streams = [s for s in video_only_streams if not s["is_manifest"]]
     if any(not s["is_manifest"] for s in audio_only_streams):
@@ -149,7 +170,6 @@ def _normalize_ytdlp_media(url, info, platform):
     if any(not s["is_manifest"] for s in combined_streams):
         combined_streams = [s for s in combined_streams if not s["is_manifest"]]
 
-    # Sort streams highest quality first
     audio_only_streams.sort(
         key=lambda a: (a["abr"] or a["tbr"] or 0.0, a["filesize_bytes"] or 0),
         reverse=True,
@@ -168,9 +188,6 @@ def _normalize_ytdlp_media(url, info, platform):
         reverse=True,
     )
 
-    # Find best compatible audio streams for Android native MediaMuxer:
-    # - MPEG_4 muxer accepts AAC (m4a / mp4a)
-    # - WEBM muxer accepts Opus/Vorbis (webm)
     best_aac_audio = next(
         (
             a
@@ -190,7 +207,6 @@ def _normalize_ytdlp_media(url, info, platform):
     )
 
     video_audio_options = []
-    # 1. Add native combined Video+Audio streams
     for c in combined_streams:
         fps_str = f" {int(c['fps'])}fps" if c["fps"] and c["fps"] > 30 else ""
         vc = c["vcodec"].split(".")[0] if c["vcodec"] else c["ext"].upper()
@@ -215,14 +231,12 @@ def _normalize_ytdlp_media(url, info, platform):
             )
         )
 
-    # 2. Pair Video-only streams with compatible Audio-only streams via Android MediaMuxer
     for v in video_only_streams:
         vc_lower = (v["vcodec"] or "").lower()
         paired_audio = None
         mux_fmt = None
 
         if v["ext"] == "mp4" and best_aac_audio is not None:
-            # Prefer avc1/hvc1 for universal MediaMuxer MPEG_4 support
             if not vc_lower.startswith("av01"):
                 paired_audio = best_aac_audio
                 mux_fmt = "mp4"
@@ -270,7 +284,6 @@ def _normalize_ytdlp_media(url, info, platform):
             )
         )
 
-    # Sort Video+Audio highest resolution first, preferring MP4/H264 at equal heights
     video_audio_options.sort(
         key=lambda o: (
             o["height"] or 0,
@@ -281,7 +294,6 @@ def _normalize_ytdlp_media(url, info, platform):
         reverse=True,
     )
 
-    # 3. Audio-only options
     audio_options = []
     for a in audio_only_streams:
         br = int(a["abr"] or a["tbr"] or 0)
@@ -304,7 +316,6 @@ def _normalize_ytdlp_media(url, info, platform):
             )
         )
 
-    # 4. Video-only (no audio) options
     video_only_options = []
     for v in video_only_streams:
         fps_str = f" {int(v['fps'])}fps" if v["fps"] and v["fps"] > 30 else ""
@@ -339,14 +350,16 @@ def _normalize_ytdlp_media(url, info, platform):
         "platform": platform,
         "content_type": ctype,
         "title": str(info.get("title") or "Untitled Media"),
+        "description": info.get("description"),
         "uploader": info.get("uploader") or info.get("channel"),
         "duration_seconds": _safe_float(info.get("duration")),
         "thumbnail_url": _pick_thumbnail(info),
+        "subtitles": _extract_subtitles(info),
         "formats": all_formats,
     }
 
 
-def _try_ytdlp(url):
+def _try_ytdlp(url, proxy_url="", timeout=20.0):
     import yt_dlp
 
     has_specific = False
@@ -363,8 +376,11 @@ def _try_ytdlp(url):
         "skip_download": True,
         "ignoreerrors": True,
         "extract_flat": "in_playlist",
-        "socket_timeout": 20,
+        "socket_timeout": float(timeout),
     }
+    if proxy_url:
+        opts["proxy"] = proxy_url
+
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
     if not info:
@@ -409,19 +425,21 @@ def _try_ytdlp(url):
     return _normalize_ytdlp_media(url, info, platform)
 
 
-def _try_gallery_dl(url):
+def _try_gallery_dl(url, proxy_url="", timeout=20.0):
     from gallery_dl import config as gdl_config, exception as gdl_exception, extractor as gdl_extractor
     from gallery_dl.job import DataJob
 
     extr = gdl_extractor.find(url)
     if extr is None:
         return None
-    gdl_config.set(("extractor",), "timeout", 20.0)
+    gdl_config.set(("extractor",), "timeout", float(timeout))
+    if proxy_url:
+        gdl_config.set(("extractor",), "proxy", proxy_url)
 
     class _CapJob(DataJob):
         def handle_url(self, item_url, kwdict):
             super().handle_url(item_url, kwdict)
-            if len(self.data_urls) >= 200:
+            if len(self.data_urls) >= 300:
                 raise gdl_exception.StopExtraction()
 
     job = _CapJob(extr, file=None, resolve=True)
@@ -477,19 +495,19 @@ def _try_gallery_dl(url):
     }
 
 
-def analyze_url_json(url: str) -> str:
+def analyze_url_json(url: str, proxy_url: str = "", timeout: float = 20.0) -> str:
     """Analyze URL with yt-dlp / gallery-dl and return JSON payload."""
     try:
         res = None
         last_err = None
         try:
-            res = _try_ytdlp(url)
+            res = _try_ytdlp(url, proxy_url=proxy_url, timeout=timeout)
         except Exception as exc:
             last_err = str(exc)
 
         if res is None:
             try:
-                res = _try_gallery_dl(url)
+                res = _try_gallery_dl(url, proxy_url=proxy_url, timeout=timeout)
             except Exception as exc:
                 last_err = str(exc)
 
@@ -498,3 +516,28 @@ def analyze_url_json(url: str) -> str:
         return json.dumps({"ok": True, "data": res})
     except Exception as exc:
         return json.dumps({"ok": False, "fallback_direct": True, "error": str(exc)})
+
+
+def get_diagnostics_json() -> str:
+    """Return embedded Python, yt-dlp, and gallery-dl versions."""
+    yt_ver = "unknown"
+    gdl_ver = "unknown"
+    try:
+        import yt_dlp.version
+
+        yt_ver = str(yt_dlp.version.__version__)
+    except Exception:
+        pass
+    try:
+        import gallery_dl.version
+
+        gdl_ver = str(gallery_dl.version.__version__)
+    except Exception:
+        pass
+    return json.dumps(
+        {
+            "python": sys.version.split()[0],
+            "yt_dlp": yt_ver,
+            "gallery_dl": gdl_ver,
+        }
+    )

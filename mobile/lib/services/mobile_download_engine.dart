@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -9,21 +10,137 @@ class _CancelSignal implements Exception {}
 
 class _PauseSignal implements Exception {}
 
-/// Analyzes direct HTTP URLs and executes multi-chunk + muxed downloads on Android.
+class _TokenBucket {
+  final double bytesPerSecond;
+  double _tokens;
+  DateTime _last = DateTime.now();
+
+  _TokenBucket(this.bytesPerSecond) : _tokens = bytesPerSecond;
+
+  Future<void> consume(int count) async {
+    if (bytesPerSecond <= 0) return;
+    while (true) {
+      final now = DateTime.now();
+      final elapsed = now.difference(_last).inMicroseconds / 1e6;
+      _last = now;
+      _tokens = min(bytesPerSecond, _tokens + elapsed * bytesPerSecond);
+      if (_tokens >= count) {
+        _tokens -= count;
+        return;
+      }
+      final waitMs = (((count - _tokens) / bytesPerSecond) * 1000).clamp(10, 250).toInt();
+      await Future.delayed(Duration(milliseconds: waitMs));
+    }
+  }
+}
+
+/// Persistent multi-connection download engine with network recovery, speed limits, and MediaMuxer merging.
 class MobileDownloadEngine {
-  int maxConcurrentDownloads = 2;
-  int chunksPerDownload = 4;
+  MobileSettings settings = MobileSettings();
 
   final List<MobileDownloadTask> tasks = [];
   final Map<String, bool> _cancelFlags = {};
   final Map<String, bool> _pauseFlags = {};
   final Set<String> _runningIds = {};
   final StreamController<void> _changes = StreamController<void>.broadcast();
+  String? _storageDir;
+  int _nextQueueOrder = 1;
 
   Stream<void> get onChanged => _changes.stream;
 
   void _notify() {
     if (!_changes.isClosed) _changes.add(null);
+  }
+
+  Future<void> initialize() async {
+    try {
+      _storageDir = await AndroidBridge.getAppStorageDir();
+      await _loadSettings();
+      await _loadTasksAndRecover();
+      _notify();
+      _schedule();
+    } catch (_) {}
+  }
+
+  Future<void> _loadSettings() async {
+    if (_storageDir == null) return;
+    final file = File('$_storageDir/settings.json');
+    if (!file.existsSync()) return;
+    try {
+      final map = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+      settings = MobileSettings.fromJson(map);
+    } catch (_) {}
+  }
+
+  Future<void> saveSettings(MobileSettings updated) async {
+    settings = updated;
+    if (_storageDir != null) {
+      final file = File('$_storageDir/settings.json');
+      file.writeAsStringSync(jsonEncode(settings.toJson()));
+    }
+    _notify();
+    _schedule();
+  }
+
+  Future<void> _persistTasks() async {
+    if (_storageDir == null) return;
+    try {
+      final file = File('$_storageDir/downloads.json');
+      file.writeAsStringSync(jsonEncode(tasks.map((t) => t.toJson()).toList()));
+    } catch (_) {}
+  }
+
+  Future<void> _loadTasksAndRecover() async {
+    if (_storageDir == null) return;
+    final file = File('$_storageDir/downloads.json');
+    if (!file.existsSync()) return;
+    try {
+      final list = jsonDecode(file.readAsStringSync()) as List<dynamic>;
+      tasks.clear();
+      for (final raw in list.whereType<Map<String, dynamic>>()) {
+        final task = MobileDownloadTask.fromJson(raw);
+        if (task.queueOrder >= _nextQueueOrder) {
+          _nextQueueOrder = task.queueOrder + 1;
+        }
+        if (task.status == MobileDownloadStatus.downloading ||
+            task.status == MobileDownloadStatus.waitingForNetwork ||
+            task.status == MobileDownloadStatus.retrying ||
+            task.status == MobileDownloadStatus.merging) {
+          if (settings.autoResumeOnStartup) {
+            task.status = MobileDownloadStatus.queued;
+            task.statusNote = 'Restored after restart; resuming';
+          } else {
+            task.status = MobileDownloadStatus.paused;
+            task.statusNote = 'Interrupted before restart; tap Resume';
+          }
+        }
+        _cancelFlags[task.id] = task.status == MobileDownloadStatus.cancelled;
+        _pauseFlags[task.id] = task.status == MobileDownloadStatus.paused;
+        tasks.add(task);
+      }
+    } catch (_) {}
+  }
+
+  Future<int> clearUnusedCache() async {
+    final tempRoot = Directory(await AndroidBridge.getTempDir());
+    if (!tempRoot.existsSync()) return 0;
+    final activeIds = tasks
+        .where((t) =>
+            t.status != MobileDownloadStatus.completed &&
+            t.status != MobileDownloadStatus.cancelled)
+        .map((t) => 'ud_${t.id}')
+        .toSet();
+    var removed = 0;
+    for (final entity in tempRoot.listSync()) {
+      if (entity is Directory) {
+        final name = entity.uri.pathSegments.where((s) => s.isNotEmpty).lastOrNull ?? '';
+        if (name.startsWith('ud_') && !activeIds.contains(name)) {
+          entity.deleteSync(recursive: true);
+          removed++;
+        }
+      }
+    }
+    return removed;
   }
 
   static bool isValidHttpUrl(String input) {
@@ -43,7 +160,17 @@ class MobileDownloadEngine {
     return cleaned;
   }
 
-  static String subfolderForContentType(String contentType) {
+  static String subfolderForContentType(
+    String contentType, {
+    required bool autoCategorize,
+    String? playlistTitle,
+    required bool createPlaylistFolders,
+  }) {
+    if (playlistTitle != null && playlistTitle.isNotEmpty && createPlaylistFolders) {
+      final safePl = sanitizeFilename(playlistTitle, fallback: 'Playlist');
+      return autoCategorize ? 'Playlists/$safePl' : safePl;
+    }
+    if (!autoCategorize) return '';
     switch (contentType) {
       case 'video':
         return 'Videos';
@@ -64,6 +191,20 @@ class MobileDownloadEngine {
     }
   }
 
+  HttpClient _buildHttpClient() {
+    final client = HttpClient()
+      ..connectionTimeout = Duration(seconds: settings.connectionTimeoutSeconds);
+    final proxy = settings.proxyUrl.trim();
+    if (proxy.isNotEmpty) {
+      final proxyUri = Uri.tryParse(proxy);
+      if (proxyUri != null && proxyUri.host.isNotEmpty) {
+        final port = proxyUri.hasPort ? proxyUri.port : 8080;
+        client.findProxy = (_) => 'PROXY ${proxyUri.host}:$port';
+      }
+    }
+    return client;
+  }
+
   Future<MobileAnalysisResult> analyzeUrl(String rawUrl) async {
     final url = rawUrl.trim();
     if (!isValidHttpUrl(url)) {
@@ -80,11 +221,16 @@ class MobileDownloadEngine {
     final looksDirect = directExts.any((e) => lowerPath.endsWith(e));
 
     if (!looksDirect) {
-      final pyResult = await AndroidBridge.analyzeWithPython(url);
+      final pyResult = await AndroidBridge.analyzeWithPython(
+        url,
+        proxyUrl: settings.proxyUrl.trim(),
+        timeout: settings.connectionTimeoutSeconds.toDouble(),
+      );
       if (pyResult['ok'] == true && pyResult['data'] is Map<String, dynamic>) {
         final data = pyResult['data'] as Map<String, dynamic>;
         final isCol = data['is_collection'] == true;
         final formatsJson = (data['formats'] as List?) ?? const [];
+        final subsJson = (data['subtitles'] as List?) ?? const [];
         final itemsJson = (data['items'] as List?) ?? const [];
 
         return MobileAnalysisResult(
@@ -94,6 +240,7 @@ class MobileDownloadEngine {
           platform: (data['platform'] ?? uri.host).toString(),
           contentType: (data['content_type'] ?? 'video').toString(),
           title: (data['title'] ?? 'Untitled').toString(),
+          description: data['description']?.toString(),
           uploader: data['uploader']?.toString(),
           durationSeconds: data['duration_seconds'] is num
               ? (data['duration_seconds'] as num).toDouble()
@@ -103,6 +250,10 @@ class MobileDownloadEngine {
           formats: formatsJson
               .whereType<Map<String, dynamic>>()
               .map(MobileFormatOption.fromJson)
+              .toList(),
+          subtitles: subsJson
+              .whereType<Map<String, dynamic>>()
+              .map(MobileSubtitleTrack.fromJson)
               .toList(),
           items: itemsJson
               .whereType<Map<String, dynamic>>()
@@ -116,7 +267,7 @@ class MobileDownloadEngine {
   }
 
   Future<MobileAnalysisResult> _probeDirectHttp(String url) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+    final client = _buildHttpClient();
     try {
       final uri = Uri.parse(url);
       var req = await client.openUrl('HEAD', uri);
@@ -211,9 +362,16 @@ class MobileDownloadEngine {
     required String contentType,
     required String platform,
     String? thumbnailUrl,
+    String? playlistTitle,
     int? totalBytes,
   }) async {
     final id = '${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}';
+    final sub = subfolderForContentType(
+      contentType,
+      autoCategorize: settings.autoCategorize,
+      playlistTitle: playlistTitle,
+      createPlaylistFolders: settings.createPlaylistFolders,
+    );
     final task = MobileDownloadTask(
       id: id,
       sourceUrl: sourceUrl,
@@ -223,14 +381,16 @@ class MobileDownloadEngine {
       httpHeaders: httpHeaders,
       audioHttpHeaders: audioHttpHeaders,
       filename: sanitizeFilename(filename),
-      subfolder: subfolderForContentType(contentType),
+      subfolder: sub,
       platform: platform,
       thumbnailUrl: thumbnailUrl,
       totalBytes: totalBytes,
+      queueOrder: _nextQueueOrder++,
     );
     tasks.insert(0, task);
     _cancelFlags[id] = false;
     _pauseFlags[id] = false;
+    unawaited(_persistTasks());
     _notify();
     _schedule();
     return task;
@@ -240,9 +400,12 @@ class MobileDownloadEngine {
     _pauseFlags[id] = true;
     final t = _find(id);
     if (t != null &&
-        (t.status == MobileDownloadStatus.queued || t.status == MobileDownloadStatus.waitingForNetwork)) {
+        (t.status == MobileDownloadStatus.queued ||
+            t.status == MobileDownloadStatus.waitingForNetwork ||
+            t.status == MobileDownloadStatus.retrying)) {
       t.status = MobileDownloadStatus.paused;
       t.statusNote = 'Paused';
+      unawaited(_persistTasks());
       _notify();
     }
   }
@@ -257,6 +420,7 @@ class MobileDownloadEngine {
     _pauseFlags[id] = false;
     t.status = MobileDownloadStatus.queued;
     t.statusNote = 'Queued to resume';
+    unawaited(_persistTasks());
     _notify();
     _schedule();
   }
@@ -266,9 +430,12 @@ class MobileDownloadEngine {
     if (t == null || t.status != MobileDownloadStatus.failed) return;
     _cancelFlags[id] = false;
     _pauseFlags[id] = false;
+    t.retryCount = 0;
     t.errorMessage = null;
+    t.errorDetails = null;
     t.status = MobileDownloadStatus.queued;
     t.statusNote = 'Retrying...';
+    unawaited(_persistTasks());
     _notify();
     _schedule();
   }
@@ -280,14 +447,53 @@ class MobileDownloadEngine {
       t.status = MobileDownloadStatus.cancelled;
       t.speedBps = 0;
       t.activeConnections = 0;
+      t.etaSeconds = null;
       t.statusNote = 'Cancelled';
+      unawaited(_persistTasks());
       _notify();
     }
+  }
+
+  void pauseAll() {
+    for (final t in tasks) {
+      if (t.status == MobileDownloadStatus.queued ||
+          t.status == MobileDownloadStatus.downloading ||
+          t.status == MobileDownloadStatus.waitingForNetwork) {
+        pause(t.id);
+      }
+    }
+  }
+
+  void resumeAll() {
+    for (final t in tasks) {
+      if (t.status == MobileDownloadStatus.paused) {
+        resume(t.id);
+      }
+    }
+  }
+
+  void cancelAll() {
+    for (final t in tasks) {
+      if (t.status != MobileDownloadStatus.completed &&
+          t.status != MobileDownloadStatus.cancelled) {
+        cancel(t.id);
+      }
+    }
+  }
+
+  void clearFinished() {
+    tasks.removeWhere((t) =>
+        t.status == MobileDownloadStatus.completed ||
+        t.status == MobileDownloadStatus.cancelled ||
+        t.status == MobileDownloadStatus.failed);
+    unawaited(_persistTasks());
+    _notify();
   }
 
   void remove(String id) {
     cancel(id);
     tasks.removeWhere((t) => t.id == id);
+    unawaited(_persistTasks());
     _notify();
   }
 
@@ -299,7 +505,7 @@ class MobileDownloadEngine {
   }
 
   void _schedule() {
-    while (_runningIds.length < maxConcurrentDownloads) {
+    while (_runningIds.length < settings.maxConcurrentDownloads) {
       MobileDownloadTask? next;
       for (final t in tasks.reversed) {
         if (t.status == MobileDownloadStatus.queued && !_runningIds.contains(t.id)) {
@@ -318,130 +524,202 @@ class MobileDownloadEngine {
     final taskDir = Directory('$tempRoot/ud_${task.id}');
     if (!taskDir.existsSync()) taskDir.createSync(recursive: true);
 
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
-    try {
-      task.status = MobileDownloadStatus.downloading;
-      task.statusNote = 'Connecting...';
-      _notify();
-
-      final needsMux = task.audioDownloadUrl != null && task.audioDownloadUrl!.isNotEmpty;
-      final finalTempFile = File('${taskDir.path}/${task.filename}');
-
-      if (!needsMux) {
-        await _downloadStreamToFile(
-          client: client,
-          uri: Uri.parse(task.downloadUrl),
-          headers: task.httpHeaders,
-          task: task,
-          workDir: Directory('${taskDir.path}/primary'),
-          outputFile: finalTempFile,
-          baseDownloaded: 0,
-          combinedTotalOverride: task.totalBytes,
-        );
-      } else {
-        final vDir = Directory('${taskDir.path}/video');
-        final aDir = Directory('${taskDir.path}/audio');
-        final ext = task.muxFormat ?? 'mp4';
-        final vFile = File('${taskDir.path}/video_track.$ext');
-        final aFile = File('${taskDir.path}/audio_track.$ext');
-
-        final vProbe = await _probeLengthAndRange(client, Uri.parse(task.downloadUrl), task.httpHeaders);
-        final aProbe = await _probeLengthAndRange(client, Uri.parse(task.audioDownloadUrl!), task.audioHttpHeaders);
-        final knownCombined = (vProbe.$1 != null && aProbe.$1 != null)
-            ? (vProbe.$1! + aProbe.$1!)
-            : task.totalBytes;
-        task.totalBytes = knownCombined;
-
-        task.statusNote = 'Downloading video stream...';
+    while (_cancelFlags[task.id] != true && _pauseFlags[task.id] != true) {
+      final client = _buildHttpClient();
+      try {
+        task.status = MobileDownloadStatus.downloading;
+        task.statusNote = 'Connecting...';
         _notify();
-        await _downloadStreamToFile(
-          client: client,
-          uri: Uri.parse(task.downloadUrl),
-          headers: task.httpHeaders,
-          task: task,
-          workDir: vDir,
-          outputFile: vFile,
-          baseDownloaded: 0,
-          combinedTotalOverride: knownCombined,
-        );
 
-        final vSize = vFile.existsSync() ? vFile.lengthSync() : 0;
-        task.statusNote = 'Downloading audio stream...';
-        _notify();
-        await _downloadStreamToFile(
-          client: client,
-          uri: Uri.parse(task.audioDownloadUrl!),
-          headers: task.audioHttpHeaders,
-          task: task,
-          workDir: aDir,
-          outputFile: aFile,
-          baseDownloaded: vSize,
-          combinedTotalOverride: knownCombined,
-        );
+        final limiter = settings.speedLimitKbps > 0
+            ? _TokenBucket(settings.speedLimitKbps * 1024.0)
+            : null;
+        final needsMux = task.audioDownloadUrl != null && task.audioDownloadUrl!.isNotEmpty;
+        final finalTempFile = File('${taskDir.path}/${task.filename}');
+
+        if (!needsMux) {
+          await _downloadStreamToFile(
+            client: client,
+            uri: Uri.parse(task.downloadUrl),
+            headers: task.httpHeaders,
+            task: task,
+            workDir: Directory('${taskDir.path}/primary'),
+            outputFile: finalTempFile,
+            baseDownloaded: 0,
+            combinedTotalOverride: task.totalBytes,
+            limiter: limiter,
+          );
+        } else {
+          final vDir = Directory('${taskDir.path}/video');
+          final aDir = Directory('${taskDir.path}/audio');
+          final ext = task.muxFormat ?? 'mp4';
+          final vFile = File('${taskDir.path}/video_track.$ext');
+          final aFile = File('${taskDir.path}/audio_track.$ext');
+
+          final vProbe =
+              await _probeLengthAndRange(client, Uri.parse(task.downloadUrl), task.httpHeaders);
+          final aProbe = await _probeLengthAndRange(
+              client, Uri.parse(task.audioDownloadUrl!), task.audioHttpHeaders);
+          final knownCombined = (vProbe.$1 != null && aProbe.$1 != null)
+              ? (vProbe.$1! + aProbe.$1!)
+              : task.totalBytes;
+          task.totalBytes = knownCombined;
+
+          task.statusNote = 'Downloading video stream...';
+          _notify();
+          await _downloadStreamToFile(
+            client: client,
+            uri: Uri.parse(task.downloadUrl),
+            headers: task.httpHeaders,
+            task: task,
+            workDir: vDir,
+            outputFile: vFile,
+            baseDownloaded: 0,
+            combinedTotalOverride: knownCombined,
+            limiter: limiter,
+          );
+
+          final vSize = vFile.existsSync() ? vFile.lengthSync() : 0;
+          task.statusNote = 'Downloading audio stream...';
+          _notify();
+          await _downloadStreamToFile(
+            client: client,
+            uri: Uri.parse(task.audioDownloadUrl!),
+            headers: task.audioHttpHeaders,
+            task: task,
+            workDir: aDir,
+            outputFile: aFile,
+            baseDownloaded: vSize,
+            combinedTotalOverride: knownCombined,
+            limiter: limiter,
+          );
+
+          if (_cancelFlags[task.id] == true) throw _CancelSignal();
+          task.status = MobileDownloadStatus.merging;
+          task.statusNote = 'Merging video & audio...';
+          task.speedBps = 0;
+          task.activeConnections = 0;
+          _notify();
+
+          await AndroidBridge.muxVideoAndAudio(
+            videoPath: vFile.path,
+            audioPath: aFile.path,
+            outputPath: finalTempFile.path,
+            muxFormat: ext,
+          );
+        }
 
         if (_cancelFlags[task.id] == true) throw _CancelSignal();
+
         task.status = MobileDownloadStatus.merging;
-        task.statusNote = 'Merging video & audio...';
+        task.statusNote = 'Saving to Downloads...';
         task.speedBps = 0;
         task.activeConnections = 0;
         _notify();
 
-        await AndroidBridge.muxVideoAndAudio(
-          videoPath: vFile.path,
-          audioPath: aFile.path,
-          outputPath: finalTempFile.path,
-          muxFormat: ext,
+        final saved = await AndroidBridge.saveToDownloads(
+          tempPath: finalTempFile.path,
+          filename: task.filename,
+          subfolder: task.subfolder,
         );
+
+        task.savedLocation = saved.displayPath;
+        task.openTargetUri = saved.uri;
+        task.status = MobileDownloadStatus.completed;
+        task.statusNote = 'Saved to ${saved.displayPath}';
+        task.etaSeconds = 0;
+        if (task.totalBytes != null) task.downloadedBytes = task.totalBytes!;
+        if (taskDir.existsSync()) taskDir.deleteSync(recursive: true);
+        if (settings.notificationsEnabled) {
+          unawaited(AndroidBridge.showNotification('Download Complete', task.filename));
+        }
+        break;
+      } on _PauseSignal {
+        task.status = MobileDownloadStatus.paused;
+        task.speedBps = 0;
+        task.activeConnections = 0;
+        task.etaSeconds = null;
+        task.statusNote = 'Paused (partial files preserved)';
+        break;
+      } on _CancelSignal {
+        task.status = MobileDownloadStatus.cancelled;
+        task.speedBps = 0;
+        task.activeConnections = 0;
+        task.etaSeconds = null;
+        task.statusNote = 'Cancelled';
+        if (taskDir.existsSync()) taskDir.deleteSync(recursive: true);
+        break;
+      } on SocketException catch (e) {
+        if (task.retryCount >= settings.maxRetries) {
+          task.status = MobileDownloadStatus.failed;
+          task.speedBps = 0;
+          task.activeConnections = 0;
+          task.errorMessage = 'Network connection lost.';
+          task.errorDetails = e.toString();
+          task.statusNote = 'Network error';
+          break;
+        }
+        task.status = MobileDownloadStatus.waitingForNetwork;
+        task.speedBps = 0;
+        task.activeConnections = 0;
+        task.statusNote = 'Waiting for network...';
+        unawaited(_persistTasks());
+        _notify();
+
+        final backOnline = await _waitForConnectivity(task);
+        if (!backOnline) continue;
+        task.retryCount++;
+        task.status = MobileDownloadStatus.retrying;
+        task.statusNote = 'Network restored; resuming (${task.retryCount}/${settings.maxRetries})';
+        _notify();
+      } catch (e) {
+        if (task.retryCount < settings.maxRetries &&
+            (e.toString().contains('HTTP 5') ||
+                e.toString().contains('HTTP 429') ||
+                e.toString().contains('timed out'))) {
+          task.retryCount++;
+          final delaySec = min(60, pow(2, task.retryCount).toInt());
+          task.status = MobileDownloadStatus.retrying;
+          task.speedBps = 0;
+          task.activeConnections = 0;
+          task.statusNote = 'Retrying in ${delaySec}s (${task.retryCount}/${settings.maxRetries})...';
+          _notify();
+          await Future.delayed(Duration(seconds: delaySec));
+          continue;
+        }
+        task.status = MobileDownloadStatus.failed;
+        task.speedBps = 0;
+        task.activeConnections = 0;
+        task.etaSeconds = null;
+        task.errorMessage = e.toString().replaceFirst('Exception: ', '');
+        task.errorDetails = e.toString();
+        task.statusNote = 'Failed';
+        if (settings.notificationsEnabled) {
+          unawaited(AndroidBridge.showNotification('Download Failed', task.filename));
+        }
+        break;
+      } finally {
+        client.close(force: true);
       }
-
-      if (_cancelFlags[task.id] == true) throw _CancelSignal();
-
-      task.status = MobileDownloadStatus.merging;
-      task.statusNote = 'Saving to Downloads...';
-      task.speedBps = 0;
-      task.activeConnections = 0;
-      _notify();
-
-      final savedPath = await AndroidBridge.saveToDownloads(
-        tempPath: finalTempFile.path,
-        filename: task.filename,
-        subfolder: task.subfolder,
-      );
-
-      task.savedLocation = savedPath;
-      task.status = MobileDownloadStatus.completed;
-      task.statusNote = 'Saved to $savedPath';
-      if (task.totalBytes != null) task.downloadedBytes = task.totalBytes!;
-      if (taskDir.existsSync()) taskDir.deleteSync(recursive: true);
-    } on _PauseSignal {
-      task.status = MobileDownloadStatus.paused;
-      task.speedBps = 0;
-      task.activeConnections = 0;
-      task.statusNote = 'Paused (partial files preserved)';
-    } on _CancelSignal {
-      task.status = MobileDownloadStatus.cancelled;
-      task.speedBps = 0;
-      task.activeConnections = 0;
-      task.statusNote = 'Cancelled';
-      if (taskDir.existsSync()) taskDir.deleteSync(recursive: true);
-    } on SocketException catch (e) {
-      task.status = MobileDownloadStatus.failed;
-      task.speedBps = 0;
-      task.activeConnections = 0;
-      task.errorMessage = 'Network error: ${e.message}. Tap Retry when online.';
-      task.statusNote = 'Network interrupted';
-    } catch (e) {
-      task.status = MobileDownloadStatus.failed;
-      task.speedBps = 0;
-      task.activeConnections = 0;
-      task.errorMessage = e.toString().replaceFirst('Exception: ', '');
-      task.statusNote = 'Failed';
-    } finally {
-      client.close(force: true);
-      _runningIds.remove(task.id);
-      _notify();
-      _schedule();
     }
+
+    _runningIds.remove(task.id);
+    unawaited(_persistTasks());
+    _notify();
+    _schedule();
+  }
+
+  Future<bool> _waitForConnectivity(MobileDownloadTask task) async {
+    final targetHost = Uri.tryParse(task.downloadUrl)?.host ?? '1.1.1.1';
+    while (_cancelFlags[task.id] != true && _pauseFlags[task.id] != true) {
+      await Future.delayed(const Duration(seconds: 4));
+      if (_cancelFlags[task.id] == true || _pauseFlags[task.id] == true) return false;
+      try {
+        final lookup = await InternetAddress.lookup(targetHost);
+        if (lookup.isNotEmpty) return true;
+      } catch (_) {}
+    }
+    return false;
   }
 
   Future<void> _downloadStreamToFile({
@@ -453,6 +731,7 @@ class MobileDownloadEngine {
     required File outputFile,
     required int baseDownloaded,
     required int? combinedTotalOverride,
+    required _TokenBucket? limiter,
   }) async {
     if (outputFile.existsSync() && outputFile.lengthSync() > 0) {
       return;
@@ -466,7 +745,7 @@ class MobileDownloadEngine {
       task.totalBytes = streamTotal;
     }
 
-    final chunkCount = chunksPerDownload;
+    final chunkCount = settings.chunksPerDownload;
     if (supportsRange && streamTotal != null && streamTotal >= 256 * 1024 && chunkCount > 1) {
       await _downloadMultipart(
         client,
@@ -478,8 +757,12 @@ class MobileDownloadEngine {
         streamTotal,
         chunkCount,
         baseDownloaded,
+        limiter,
       );
     } else {
+      if (!supportsRange) {
+        task.statusNote = 'Single-connection (server does not support Range)';
+      }
       await _downloadSingle(
         client,
         uri,
@@ -490,6 +773,7 @@ class MobileDownloadEngine {
         streamTotal,
         supportsRange,
         baseDownloaded,
+        limiter,
       );
     }
   }
@@ -547,6 +831,7 @@ class MobileDownloadEngine {
     int streamTotal,
     int chunkCount,
     int baseDownloaded,
+    _TokenBucket? limiter,
   ) async {
     final base = streamTotal ~/ chunkCount;
     final rem = streamTotal % chunkCount;
@@ -581,8 +866,12 @@ class MobileDownloadEngine {
       lastEmit = now;
       final dl = chunkProgress.fold(0, (a, b) => a + b);
       final secs = max(0.05, now.difference(startedAt).inMilliseconds / 1000.0);
+      final speed = max(0, dl - initialBytes) / secs;
       task.downloadedBytes = baseDownloaded + dl;
-      task.speedBps = max(0, dl - initialBytes) / secs;
+      task.speedBps = speed;
+      if (task.totalBytes != null && speed > 1.0) {
+        task.etaSeconds = ((task.totalBytes! - task.downloadedBytes) / speed).round();
+      }
       task.activeConnections = activeConns;
       task.statusNote = 'Downloading ($activeConns connections)';
       _notify();
@@ -610,6 +899,7 @@ class MobileDownloadEngine {
           await for (final bytes in resp) {
             if (_cancelFlags[task.id] == true) throw _CancelSignal();
             if (_pauseFlags[task.id] == true) throw _PauseSignal();
+            if (limiter != null) await limiter.consume(bytes.length);
             final remaining = expectedLen - written;
             final slice = bytes.length > remaining ? bytes.sublist(0, remaining) : bytes;
             sink.add(slice);
@@ -650,6 +940,7 @@ class MobileDownloadEngine {
     int? streamTotal,
     bool supportsRange,
     int baseDownloaded,
+    _TokenBucket? limiter,
   ) async {
     final partFile = File('${workDir.path}/single.part');
     var offset = 0;
@@ -683,14 +974,19 @@ class MobileDownloadEngine {
       await for (final bytes in resp) {
         if (_cancelFlags[task.id] == true) throw _CancelSignal();
         if (_pauseFlags[task.id] == true) throw _PauseSignal();
+        if (limiter != null) await limiter.consume(bytes.length);
         sink.add(bytes);
         written += bytes.length;
         final now = DateTime.now();
         if (now.difference(lastEmit).inMilliseconds >= 120) {
           lastEmit = now;
           final secs = max(0.05, now.difference(startedAt).inMilliseconds / 1000.0);
+          final speed = (written - offset) / secs;
           task.downloadedBytes = baseDownloaded + written;
-          task.speedBps = (written - offset) / secs;
+          task.speedBps = speed;
+          if (task.totalBytes != null && speed > 1.0) {
+            task.etaSeconds = ((task.totalBytes! - task.downloadedBytes) / speed).round();
+          }
           _notify();
         }
       }

@@ -1,7 +1,10 @@
 """Main application window coordinating screen navigation, tray, and notifications."""
 
+import sys
+from pathlib import Path
+
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QCloseEvent
+from PySide6.QtGui import QAction, QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -36,6 +39,9 @@ class MainWindow(QMainWindow):
         self._controller = controller
         self._force_quit = False
         self.setWindowTitle(APP_NAME)
+        self._app_icon = self._load_app_icon()
+        if not self._app_icon.isNull():
+            self.setWindowIcon(self._app_icon)
         self.resize(1080, 740)
         self.setMinimumSize(860, 580)
 
@@ -155,10 +161,22 @@ class MainWindow(QMainWindow):
         )
         self.downloads_nav_btn.setText(f"Downloads ({active})" if active > 0 else "Downloads")
 
+    def _load_app_icon(self) -> QIcon:
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[3]))
+        for candidate in (
+            base / "resources" / "icons" / "app_icon.png",
+            base / "resources" / "icons" / "app_icon.ico",
+        ):
+            if candidate.is_file():
+                return QIcon(str(candidate))
+        return self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowDown)
+
     def _setup_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowDown)
+        icon = self._app_icon if not self._app_icon.isNull() else self.style().standardIcon(
+            QStyle.StandardPixmap.SP_ArrowDown
+        )
         self.setWindowIcon(icon)
         self._tray = QSystemTrayIcon(icon, self)
         menu = QMenu(self)

@@ -1,23 +1,31 @@
 package com.universaldownloader.universal_downloader_mobile
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.webkit.MimeTypeMap
+import androidx.core.app.NotificationCompat
+import androidx.core.content.FileProvider
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
@@ -28,6 +36,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val METHOD_CHANNEL = "com.universaldownloader/bridge"
         private const val EVENT_CHANNEL = "com.universaldownloader/shared_urls"
+        private const val NOTIF_CHANNEL_ID = "unidown_downloads"
         private val URL_PATTERN = Pattern.compile("https?://[^\\s<>\"'()]+", Pattern.CASE_INSENSITIVE)
     }
 
@@ -41,6 +50,7 @@ class MainActivity : FlutterActivity() {
         if (!Python.isStarted()) {
             Python.start(AndroidPlatform(applicationContext))
         }
+        ensureNotificationChannel()
         initialSharedUrl = extractUrlFromIntent(intent)
     }
 
@@ -84,18 +94,41 @@ class MainActivity : FlutterActivity() {
                         result.success(applicationContext.cacheDir.absolutePath)
                     }
 
+                    "getAppStorageDir" -> {
+                        result.success(applicationContext.filesDir.absolutePath)
+                    }
+
                     "analyzeMedia" -> {
                         val url = call.argument<String>("url") ?: ""
+                        val proxyUrl = call.argument<String>("proxyUrl") ?: ""
+                        val timeout = call.argument<Double>("timeout") ?: 20.0
                         executor.execute {
                             try {
                                 val py = Python.getInstance()
                                 val mod = py.getModule("android_extractor")
-                                val jsonStr = mod.callAttr("analyze_url_json", url).toString()
+                                val jsonStr = mod.callAttr("analyze_url_json", url, proxyUrl, timeout).toString()
                                 mainHandler.post { result.success(jsonStr) }
                             } catch (e: Exception) {
                                 mainHandler.post {
                                     result.error("EXTRACTOR_ERROR", e.message, null)
                                 }
+                            }
+                        }
+                    }
+
+                    "getDiagnostics" -> {
+                        executor.execute {
+                            try {
+                                val py = Python.getInstance()
+                                val mod = py.getModule("android_extractor")
+                                val pyJson = JSONObject(mod.callAttr("get_diagnostics_json").toString())
+                                pyJson.put("android_sdk", Build.VERSION.SDK_INT)
+                                pyJson.put("android_release", Build.VERSION.RELEASE)
+                                pyJson.put("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown")
+                                pyJson.put("media_muxer", "Android MediaMuxer (H.264/HEVC+AAC, VP9+Opus)")
+                                mainHandler.post { result.success(pyJson.toString()) }
+                            } catch (e: Exception) {
+                                mainHandler.post { result.error("DIAG_ERROR", e.message, null) }
                             }
                         }
                     }
@@ -123,14 +156,28 @@ class MainActivity : FlutterActivity() {
                         val subfolder = call.argument<String>("subfolder") ?: "Others"
                         executor.execute {
                             try {
-                                val savedPath = copyToPublicDownloads(tempPath, filename, subfolder)
-                                mainHandler.post { result.success(savedPath) }
+                                val saved = copyToPublicDownloads(tempPath, filename, subfolder)
+                                mainHandler.post { result.success(saved) }
                             } catch (e: Exception) {
                                 mainHandler.post {
                                     result.error("SAVE_ERROR", e.message, null)
                                 }
                             }
                         }
+                    }
+
+                    "openFile" -> {
+                        val uriOrPath = call.argument<String>("target") ?: ""
+                        val filename = call.argument<String>("filename") ?: ""
+                        val opened = openDownloadedFile(uriOrPath, filename)
+                        result.success(opened)
+                    }
+
+                    "showNotification" -> {
+                        val title = call.argument<String>("title") ?: "Universal Downloader"
+                        val message = call.argument<String>("message") ?: ""
+                        showDownloadNotification(title, message)
+                        result.success(true)
                     }
 
                     else -> result.notImplemented()
@@ -149,6 +196,56 @@ class MainActivity : FlutterActivity() {
             }
         }
         return null
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val ch = NotificationChannel(
+                NOTIF_CHANNEL_ID,
+                "Downloads",
+                NotificationManager.IMPORTANCE_DEFAULT
+            )
+            mgr.createNotificationChannel(ch)
+        }
+    }
+
+    private fun showDownloadNotification(title: String, message: String) {
+        try {
+            val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val notif = NotificationCompat.Builder(this, NOTIF_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setAutoCancel(true)
+                .build()
+            mgr.notify((System.currentTimeMillis() % 100000).toInt(), notif)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun openDownloadedFile(uriOrPath: String, filename: String): Boolean {
+        return try {
+            val ext = filename.substringAfterLast('.', "").lowercase()
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+            val targetUri = if (uriOrPath.startsWith("content://")) {
+                Uri.parse(uriOrPath)
+            } else {
+                FileProvider.getUriForFile(
+                    this,
+                    "${applicationContext.packageName}.fileprovider",
+                    File(uriOrPath)
+                )
+            }
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(targetUri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(viewIntent)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun muxStreams(
@@ -223,7 +320,6 @@ class MainActivity : FlutterActivity() {
             val buffer = ByteBuffer.allocate(maxOf(maxV, maxA, 2 * 1024 * 1024))
             val info = MediaCodec.BufferInfo()
 
-            // Copy video samples losslessly
             while (true) {
                 buffer.clear()
                 val sampleSize = videoExtractor.readSampleData(buffer, 0)
@@ -241,7 +337,6 @@ class MainActivity : FlutterActivity() {
                 videoExtractor.advance()
             }
 
-            // Copy audio samples losslessly
             while (true) {
                 buffer.clear()
                 val sampleSize = audioExtractor.readSampleData(buffer, 0)
@@ -280,14 +375,18 @@ class MainActivity : FlutterActivity() {
         tempPath: String,
         filename: String,
         subfolder: String
-    ): String {
+    ): Map<String, String> {
         val srcFile = File(tempPath)
         if (!srcFile.exists()) {
             throw IllegalStateException("Temporary file not found: $tempPath")
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/UniversalDownloader/$subfolder"
+            val relativePath = if (subfolder.isNotEmpty()) {
+                "${Environment.DIRECTORY_DOWNLOADS}/UniversalDownloader/$subfolder"
+            } else {
+                "${Environment.DIRECTORY_DOWNLOADS}/UniversalDownloader"
+            }
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, filename)
                 put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
@@ -307,11 +406,15 @@ class MainActivity : FlutterActivity() {
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
             srcFile.delete()
-            return "Downloads/UniversalDownloader/$subfolder/$filename"
+            return mapOf(
+                "displayPath" to "$relativePath/$filename",
+                "uri" to uri.toString()
+            )
         } else {
             @Suppress("DEPRECATION")
             val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val targetDir = File(downloadsDir, "UniversalDownloader/$subfolder")
+            val sub = if (subfolder.isNotEmpty()) "UniversalDownloader/$subfolder" else "UniversalDownloader"
+            val targetDir = File(downloadsDir, sub)
             if (!targetDir.exists()) targetDir.mkdirs()
 
             var destFile = File(targetDir, filename)
@@ -325,7 +428,10 @@ class MainActivity : FlutterActivity() {
             }
             srcFile.copyTo(destFile, overwrite = false)
             srcFile.delete()
-            return destFile.absolutePath
+            return mapOf(
+                "displayPath" to destFile.absolutePath,
+                "uri" to destFile.absolutePath
+            )
         }
     }
 }

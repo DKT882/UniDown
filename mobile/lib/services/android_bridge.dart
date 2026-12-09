@@ -23,11 +23,30 @@ class AndroidBridge {
     return dir ?? '/data/local/tmp';
   }
 
-  static Future<Map<String, dynamic>> analyzeWithPython(String url) async {
-    final rawJson = await _method.invokeMethod<String>('analyzeMedia', {'url': url});
+  static Future<String> getAppStorageDir() async {
+    final dir = await _method.invokeMethod<String>('getAppStorageDir');
+    return dir ?? '/data/local/tmp';
+  }
+
+  static Future<Map<String, dynamic>> analyzeWithPython(
+    String url, {
+    String proxyUrl = '',
+    double timeout = 20.0,
+  }) async {
+    final rawJson = await _method.invokeMethod<String>('analyzeMedia', {
+      'url': url,
+      'proxyUrl': proxyUrl,
+      'timeout': timeout,
+    });
     if (rawJson == null || rawJson.isEmpty) {
       return {'ok': false, 'fallback_direct': true, 'error': 'Empty response'};
     }
+    return jsonDecode(rawJson) as Map<String, dynamic>;
+  }
+
+  static Future<Map<String, dynamic>> getDiagnostics() async {
+    final rawJson = await _method.invokeMethod<String>('getDiagnostics');
+    if (rawJson == null || rawJson.isEmpty) return {};
     return jsonDecode(rawJson) as Map<String, dynamic>;
   }
 
@@ -46,16 +65,33 @@ class AndroidBridge {
     return out ?? outputPath;
   }
 
-  static Future<String> saveToDownloads({
+  static Future<({String displayPath, String uri})> saveToDownloads({
     required String tempPath,
     required String filename,
     required String subfolder,
   }) async {
-    final path = await _method.invokeMethod<String>('saveToDownloads', {
+    final raw = await _method.invokeMethod<Map<Object?, Object?>>('saveToDownloads', {
       'tempPath': tempPath,
       'filename': filename,
       'subfolder': subfolder,
     });
-    return path ?? 'Downloads/UniversalDownloader/$subfolder/$filename';
+    final displayPath =
+        raw?['displayPath']?.toString() ?? 'Downloads/UniversalDownloader/$subfolder/$filename';
+    final uri = raw?['uri']?.toString() ?? displayPath;
+    return (displayPath: displayPath, uri: uri);
+  }
+
+  static Future<bool> openFile(String target, String filename) async {
+    final ok = await _method.invokeMethod<bool>('openFile', {
+      'target': target,
+      'filename': filename,
+    });
+    return ok == true;
+  }
+
+  static Future<void> showNotification(String title, String message) async {
+    try {
+      await _method.invokeMethod('showNotification', {'title': title, 'message': message});
+    } catch (_) {}
   }
 }
