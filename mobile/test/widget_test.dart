@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:universal_downloader_mobile/main.dart';
+import 'package:universal_downloader_mobile/models/media_models.dart';
 import 'package:universal_downloader_mobile/services/mobile_download_engine.dart';
 
 void main() {
@@ -13,9 +14,25 @@ void main() {
     expect(find.text('Search'), findsOneWidget);
   });
 
-  test('URL validator and filename sanitizer work cleanly', () {
+  test('URL validator, filename sanitizer, and format parsing work cleanly', () {
     expect(MobileDownloadEngine.isValidHttpUrl('https://youtube.com/watch?v=1'), isTrue);
     expect(MobileDownloadEngine.isValidHttpUrl('ftp://example.com/a'), isFalse);
     expect(MobileDownloadEngine.sanitizeFilename('a<b>c:d.mp4'), 'a_b_c_d.mp4');
+
+    final fmt = MobileFormatOption.fromJson({
+      'format_id': '137+140',
+      'ext': 'mp4',
+      'quality_label': '1080p MP4 (avc1 + mp4a)',
+      'category': 'video_audio',
+      'resolution': '1080p',
+      'has_video': true,
+      'has_audio': true,
+      'media_url': 'https://cdn.example.com/v.mp4',
+      'audio_media_url': 'https://cdn.example.com/a.m4a',
+      'mux_format': 'mp4',
+    });
+    expect(fmt.category, 'video_audio');
+    expect(fmt.audioMediaUrl, 'https://cdn.example.com/a.m4a');
+    expect(fmt.muxFormat, 'mp4');
   });
 }

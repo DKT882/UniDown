@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 
-/// Platform channel bridge to Kotlin MainActivity (Share Intent, Chaquopy yt-dlp, MediaStore).
+/// Platform channel bridge to Kotlin MainActivity (Share Intent, Chaquopy yt-dlp, MediaMuxer, MediaStore).
 class AndroidBridge {
   static const MethodChannel _method = MethodChannel('com.universaldownloader/bridge');
   static const EventChannel _shareEvents = EventChannel('com.universaldownloader/shared_urls');
@@ -31,6 +31,21 @@ class AndroidBridge {
     return jsonDecode(rawJson) as Map<String, dynamic>;
   }
 
+  static Future<String> muxVideoAndAudio({
+    required String videoPath,
+    required String audioPath,
+    required String outputPath,
+    required String muxFormat,
+  }) async {
+    final out = await _method.invokeMethod<String>('muxVideoAndAudio', {
+      'videoPath': videoPath,
+      'audioPath': audioPath,
+      'outputPath': outputPath,
+      'muxFormat': muxFormat,
+    });
+    return out ?? outputPath;
+  }
+
   static Future<String> saveToDownloads({
     required String tempPath,
     required String filename,
@@ -44,4 +59,3 @@ class AndroidBridge {
     return path ?? 'Downloads/UniversalDownloader/$subfolder/$filename';
   }
 }
-

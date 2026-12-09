@@ -73,6 +73,7 @@ class _MainShellState extends State<MainShell> {
   bool _analyzing = false;
   String? _errorText;
   MobileAnalysisResult? _analysisResult;
+  String _selectedCategory = 'video_audio';
   MobileFormatOption? _selectedFormat;
 
   @override
@@ -144,10 +145,15 @@ class _MainShellState extends State<MainShell> {
     try {
       final res = await widget.engine.analyzeUrl(url);
       if (!mounted) return;
+      final defaultCat = _pickDefaultCategory(res.formats);
+      final filtered = _formatsForCategory(res.formats, defaultCat);
       setState(() {
         _analyzing = false;
         _analysisResult = res;
-        _selectedFormat = res.formats.isNotEmpty ? res.formats.first : null;
+        _selectedCategory = defaultCat;
+        _selectedFormat = filtered.isNotEmpty
+            ? filtered.first
+            : (res.formats.isNotEmpty ? res.formats.first : null);
       });
     } catch (e) {
       if (!mounted) return;
@@ -158,16 +164,38 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
+  static String _pickDefaultCategory(List<MobileFormatOption> formats) {
+    if (formats.any((f) => f.category == 'video_audio')) return 'video_audio';
+    if (formats.any((f) => f.category == 'audio')) return 'audio';
+    if (formats.any((f) => f.category == 'video_only')) return 'video_only';
+    return 'original';
+  }
+
+  static List<MobileFormatOption> _formatsForCategory(
+    List<MobileFormatOption> formats,
+    String category,
+  ) {
+    if (category == 'original') return formats;
+    return formats.where((f) => f.category == category).toList();
+  }
+
   Future<void> _startSingleDownload(MobileAnalysisResult res, MobileFormatOption fmt) async {
     final safeTitle = MobileDownloadEngine.sanitizeFilename(res.title);
+    final suffix = fmt.category == 'video_only' ? ' (No Audio)' : '';
     final filename = safeTitle.toLowerCase().endsWith('.${fmt.ext.toLowerCase()}')
         ? safeTitle
-        : '$safeTitle.${fmt.ext}';
+        : '$safeTitle$suffix.${fmt.ext}';
+
+    final contentType = fmt.category == 'audio' ? 'audio' : res.contentType;
     await widget.engine.enqueue(
       sourceUrl: res.originalUrl,
       downloadUrl: fmt.mediaUrl,
+      audioDownloadUrl: fmt.audioMediaUrl,
+      muxFormat: fmt.muxFormat,
+      httpHeaders: fmt.httpHeaders,
+      audioHttpHeaders: fmt.audioHttpHeaders,
       filename: filename,
-      contentType: res.contentType,
+      contentType: contentType,
       platform: res.platform,
       thumbnailUrl: res.thumbnailUrl,
       totalBytes: fmt.filesizeBytes,
@@ -200,16 +228,22 @@ class _MainShellState extends State<MainShell> {
         );
       }
     } else {
-      // For playlists, resolve each selected item's stream URL via embedded yt-dlp
       for (final item in selected) {
         try {
           final itemRes = await widget.engine.analyzeUrl(item.url);
-          if (itemRes.formats.isNotEmpty) {
-            final fmt = itemRes.formats.first;
+          final preferred = _formatsForCategory(itemRes.formats, 'video_audio');
+          final fmt = preferred.isNotEmpty
+              ? preferred.first
+              : (itemRes.formats.isNotEmpty ? itemRes.formats.first : null);
+          if (fmt != null) {
             final name = '${MobileDownloadEngine.sanitizeFilename(itemRes.title)}.${fmt.ext}';
             await widget.engine.enqueue(
               sourceUrl: item.url,
               downloadUrl: fmt.mediaUrl,
+              audioDownloadUrl: fmt.audioMediaUrl,
+              muxFormat: fmt.muxFormat,
+              httpHeaders: fmt.httpHeaders,
+              audioHttpHeaders: fmt.audioHttpHeaders,
               filename: name,
               contentType: itemRes.contentType,
               platform: itemRes.platform,
@@ -217,9 +251,7 @@ class _MainShellState extends State<MainShell> {
               totalBytes: fmt.filesizeBytes,
             );
           }
-        } catch (_) {
-          // One unavailable playlist item never stops the rest
-        }
+        } catch (_) {}
       }
     }
 
@@ -433,7 +465,24 @@ class _MainShellState extends State<MainShell> {
       );
     }
 
-    final fmt = _selectedFormat;
+    final availableCats = <(String, String)>[];
+    if (res.formats.any((f) => f.category == 'video_audio')) {
+      availableCats.add(('video_audio', 'Video + Audio'));
+    }
+    if (res.formats.any((f) => f.category == 'audio')) {
+      availableCats.add(('audio', 'Audio Only'));
+    }
+    if (res.formats.any((f) => f.category == 'video_only')) {
+      availableCats.add(('video_only', 'Video Only'));
+    }
+
+    final activeFormats = availableCats.isNotEmpty
+        ? _formatsForCategory(res.formats, _selectedCategory)
+        : res.formats;
+    final fmt = activeFormats.contains(_selectedFormat)
+        ? _selectedFormat
+        : (activeFormats.isNotEmpty ? activeFormats.first : null);
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -458,20 +507,46 @@ class _MainShellState extends State<MainShell> {
           const SizedBox(height: 4),
           Text('Creator: ${res.uploader}'),
         ],
-        const SizedBox(height: 18),
-        if (res.formats.isNotEmpty) ...[
-          const Text('Available Format & Quality', style: TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 16),
+        if (availableCats.length > 1) ...[
+          const Text('Download Type', style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: availableCats.map((entry) {
+              final key = entry.$1;
+              final label = entry.$2;
+              final count = _formatsForCategory(res.formats, key).length;
+              return ChoiceChip(
+                label: Text('$label ($count)'),
+                selected: _selectedCategory == key,
+                onSelected: (_) {
+                  final list = _formatsForCategory(res.formats, key);
+                  setState(() {
+                    _selectedCategory = key;
+                    _selectedFormat = list.isNotEmpty ? list.first : null;
+                  });
+                },
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 16),
+        ],
+        if (activeFormats.isNotEmpty) ...[
+          const Text('Available Qualities & Formats', style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           DropdownButtonFormField<MobileFormatOption>(
+            key: ValueKey('fmt_${_selectedCategory}_${activeFormats.length}'),
             initialValue: fmt,
             isExpanded: true,
             decoration: const InputDecoration(border: OutlineInputBorder()),
-            items: res.formats
+            items: activeFormats
                 .map((f) => DropdownMenuItem(
                       value: f,
                       child: Text(
                         f.filesizeBytes != null
-                            ? '${f.qualityLabel} • ${_formatBytes(f.filesizeBytes!)}'
+                            ? '${f.qualityLabel} • ${f.filesizeIsEstimate ? "~" : ""}${_formatBytes(f.filesizeBytes!)}'
                             : f.qualityLabel,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -479,6 +554,13 @@ class _MainShellState extends State<MainShell> {
                 .toList(),
             onChanged: (val) => setState(() => _selectedFormat = val),
           ),
+          if (fmt?.audioMediaUrl != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Video and audio tracks will be downloaded and merged cleanly into ${fmt!.ext.toUpperCase()} on your device.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
         ],
         const SizedBox(height: 22),
         SizedBox(

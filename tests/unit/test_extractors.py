@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -225,3 +226,81 @@ async def test_analysis_service_deduplicates_and_cancels(
             await slow_task
     finally:
         await server.stop()
+
+
+def test_android_extractor_produces_video_audio_audio_only_and_video_only() -> None:
+    mod_path = (
+        Path(__file__).resolve().parents[2]
+        / "mobile"
+        / "android"
+        / "app"
+        / "src"
+        / "main"
+        / "python"
+        / "android_extractor.py"
+    )
+    spec = importlib.util.spec_from_file_location("android_extractor", mod_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    raw_info = {
+        "title": "Sample 4K Clip",
+        "duration": 60,
+        "formats": [
+            {
+                "format_id": "18",
+                "ext": "mp4",
+                "height": 360,
+                "vcodec": "avc1",
+                "acodec": "mp4a.40.2",
+                "filesize": 4_000_000,
+                "url": "https://cdn.example.com/360_av.mp4",
+            },
+            {
+                "format_id": "137",
+                "ext": "mp4",
+                "height": 1080,
+                "fps": 60,
+                "vcodec": "avc1.640028",
+                "acodec": "none",
+                "filesize": 40_000_000,
+                "url": "https://cdn.example.com/1080_v.mp4",
+            },
+            {
+                "format_id": "313",
+                "ext": "webm",
+                "height": 2160,
+                "fps": 60,
+                "vcodec": "vp9",
+                "acodec": "none",
+                "filesize": 90_000_000,
+                "url": "https://cdn.example.com/2160_v.webm",
+            },
+            {
+                "format_id": "140",
+                "ext": "m4a",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2",
+                "abr": 128,
+                "filesize": 1_500_000,
+                "url": "https://cdn.example.com/audio.m4a",
+            },
+            {
+                "format_id": "251",
+                "ext": "webm",
+                "vcodec": "none",
+                "acodec": "opus",
+                "abr": 160,
+                "filesize": 1_800_000,
+                "url": "https://cdn.example.com/audio.webm",
+            },
+        ],
+    }
+    res = mod._normalize_ytdlp_media("https://youtube.com/watch?v=1", raw_info, "Youtube")
+    cats = {f["category"] for f in res["formats"]}
+    assert cats == {"video_audio", "audio", "video_only"}
+    va = [f for f in res["formats"] if f["category"] == "video_audio"]
+    assert any(f["resolution"] == "2160p" and f["audio_media_url"] for f in va)
+    assert any(f["resolution"] == "1080p" and f["audio_media_url"] for f in va)
+    assert any(f["resolution"] == "360p" and f["audio_media_url"] is None for f in va)

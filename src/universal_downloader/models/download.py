@@ -20,6 +20,7 @@ class DownloadOptions(BaseModel):
     target_resolution: str | None = None  # e.g. 1080p, best
     audio_bitrate: str | None = None  # e.g. 192, best
     source_format_id: str | None = None
+    source_is_combined: bool = False
     download_thumbnail: bool = False
     download_subtitles: bool = False
     download_auto_captions: bool = False

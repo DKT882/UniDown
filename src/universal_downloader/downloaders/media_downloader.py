@@ -136,6 +136,14 @@ class MediaDownloader(BaseDownloader):
             ydl_opts["subtitleslangs"] = task.options.subtitle_languages
         if ffmpeg_exe is not None:
             ydl_opts["ffmpeg_location"] = str(ffmpeg_exe.parent)
+            if (
+                not task.options.audio_only
+                and not task.options.video_only
+                and not task.options.keep_original
+                and task.options.output_format
+                and task.options.output_format.lower() in {"mp4", "mkv", "webm", "mov", "avi"}
+            ):
+                ydl_opts["merge_output_format"] = task.options.output_format.lower()
         if settings.proxy_url:
             ydl_opts["proxy"] = settings.proxy_url
         if settings.speed_limit_kbps > 0:
@@ -196,9 +204,9 @@ class MediaDownloader(BaseDownloader):
     def _build_format_selector(task: DownloadTask) -> str:
         opts = task.options
         if opts.source_format_id:
-            if opts.video_only or opts.audio_only:
+            if opts.video_only or opts.audio_only or opts.source_is_combined:
                 return opts.source_format_id
-            return f"{opts.source_format_id}+bestaudio/best"
+            return f"{opts.source_format_id}+bestaudio/{opts.source_format_id}/best"
 
         if opts.audio_only or opts.category == "audio":
             return "bestaudio/best"

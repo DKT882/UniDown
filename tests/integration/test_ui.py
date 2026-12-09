@@ -148,6 +148,53 @@ def test_preview_screen_hides_irrelevant_options_for_pdf(qtbot, ui_window) -> No
     assert window.preview_screen.quality_row.isVisibleTo(window.preview_screen)
     assert window.preview_screen.quality_combo.count() == 3  # Best + 1080p + 720p
 
+    # Switch to Audio only and Original modes and verify source streams are populated
+    video_meta_multi = MediaMetadata(
+        url="https://youtube.com/watch?v=2",
+        extractor="yt_dlp",
+        platform="Youtube",
+        content_type=ContentType.SINGLE_VIDEO,
+        title="Multi Stream",
+        available_resolutions=["1080p"],
+        formats=[
+            FormatOption(
+                format_id="137",
+                ext="mp4",
+                quality_label="1080p",
+                resolution="1080p",
+                height=1080,
+                vcodec="avc1",
+                has_video=True,
+                is_video_only=True,
+            ),
+            FormatOption(
+                format_id="248",
+                ext="webm",
+                quality_label="1080p",
+                resolution="1080p",
+                height=1080,
+                vcodec="vp9",
+                has_video=True,
+                is_video_only=True,
+            ),
+            FormatOption(
+                format_id="140",
+                ext="m4a",
+                quality_label="128 kbps audio",
+                acodec="mp4a",
+                audio_bitrate_kbps=128,
+                has_audio=True,
+                is_audio_only=True,
+            ),
+        ],
+    )
+    window.preview_screen.load_media(video_meta_multi)
+    assert window.preview_screen.quality_combo.count() == 3  # Best + 1080p avc1 + 1080p vp9
+    audio_idx = window.preview_screen.category_combo.findData("audio")
+    window.preview_screen.category_combo.setCurrentIndex(audio_idx)
+    assert window.preview_screen.quality_row.isVisibleTo(window.preview_screen)
+    assert window.preview_screen.quality_combo.count() == 2  # Best audio + 128 kbps m4a
+
 
 def test_playlist_screen_selection_and_resilience(qtbot, ui_window) -> None:
     window, controller, _queue = ui_window

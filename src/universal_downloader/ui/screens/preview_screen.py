@@ -308,31 +308,66 @@ class ContentPreviewScreen(QWidget):
             for fmt in VIDEO_FORMATS:
                 self.format_combo.addItem(fmt.upper(), fmt)
 
-            self.quality_combo.addItem(RESOLUTION_LABELS["best"], "best")
+            self.quality_combo.addItem(RESOLUTION_LABELS["best"], {"res": "best", "fmt": None})
+            seen_fmt_ids: set[str] = set()
             for res in self._media.available_resolutions:
                 label = RESOLUTION_LABELS.get(res, res)
                 matched = self._find_best_format_for_res(self._media, res)
                 if matched:
-                    extra = []
-                    if matched.fps:
-                        extra.append(f"{int(matched.fps)}fps")
-                    if matched.vcodec:
-                        extra.append(matched.vcodec.split(".")[0])
-                    if matched.filesize_bytes:
-                        extra.append(matched.display_size)
-                    if extra:
-                        label = f"{label}  ({', '.join(extra)})"
-                self.quality_combo.addItem(label, res)
+                    seen_fmt_ids.add(matched.format_id)
+                    label = self._format_video_label(
+                        label, matched, include_combined=(cat == "video")
+                    )
+                self.quality_combo.addItem(label, {"res": res, "fmt": matched})
 
-            idx = self.quality_combo.findData(settings.default_video_quality)
-            if idx >= 0:
-                self.quality_combo.setCurrentIndex(idx)
+            # Include additional distinct source streams (e.g. VP9/AV1/combined progressive)
+            extra_videos = sorted(
+                (
+                    f
+                    for f in self._media.formats
+                    if f.has_video and f.format_id not in seen_fmt_ids
+                ),
+                key=lambda f: (f.height or 0, f.filesize_bytes or 0),
+                reverse=True,
+            )
+            for vf in extra_videos:
+                res_lbl = RESOLUTION_LABELS.get(
+                    vf.resolution or "", vf.resolution or vf.quality_label
+                )
+                lbl = self._format_video_label(res_lbl, vf, include_combined=cat == "video")
+                self.quality_combo.addItem(lbl, {"res": vf.resolution or "best", "fmt": vf})
+
+            for i in range(self.quality_combo.count()):
+                data = self.quality_combo.itemData(i)
+                if isinstance(data, dict) and data.get("res") == settings.default_video_quality:
+                    self.quality_combo.setCurrentIndex(i)
+                    break
             self.quality_note_label.setText("")
 
         elif cat == "audio":
             self.format_row.setVisible(True)
-            self.quality_row.setVisible(False)
+            audio_streams = sorted(
+                (f for f in self._media.formats if f.has_audio),
+                key=lambda f: (
+                    1 if f.is_audio_only else 0,
+                    f.audio_bitrate_kbps or 0,
+                    f.filesize_bytes or 0,
+                ),
+                reverse=True,
+            )
+            self.quality_row.setVisible(bool(audio_streams))
             self.bitrate_row.setVisible(True)
+            self.quality_combo.addItem("Best available audio source", {"res": "best", "fmt": None})
+            for af in audio_streams:
+                br_str = f"{int(af.audio_bitrate_kbps)} kbps" if af.audio_bitrate_kbps else "Audio"
+                codec_str = af.acodec.split(".")[0] if af.acodec else af.ext.upper()
+                tag = "Source Audio" if af.is_audio_only else "From Video+Audio"
+                size_str = f", {af.display_size}" if af.filesize_bytes else ""
+                self.quality_combo.addItem(
+                    f"{br_str} {af.ext.upper()} ({codec_str}, {tag}{size_str})",
+                    {"res": "audio", "fmt": af},
+                )
+
             self.format_combo.addItem("Original audio (no conversion)", "original")
             for fmt in AUDIO_FORMATS:
                 self.format_combo.addItem(fmt.upper(), fmt)
@@ -360,17 +395,44 @@ class ContentPreviewScreen(QWidget):
             self.quality_note_label.setText("")
 
         else:
-            # Original / direct file
+            # Original media without conversion OR direct file
             self.format_row.setVisible(False)
-            self.quality_row.setVisible(False)
+            is_media_stream = ctype in {ContentType.SINGLE_VIDEO, ContentType.MEDIA_STREAM}
+            self.quality_row.setVisible(is_media_stream and bool(self._media.formats))
             self.bitrate_row.setVisible(False)
-            ext = (self._media.original_ext or "file").upper()
-            resume_note = (
-                "Supports multi-connection & resume."
-                if self._media.supports_range
-                else "Single-connection download (server does not advertise Range support)."
-            )
-            self.quality_note_label.setText(f"Original {ext} file preserved. {resume_note}")
+            if is_media_stream and self._media.formats:
+                self.quality_combo.addItem(
+                    "Best original stream (Video + Audio)", {"res": "best", "fmt": None}
+                )
+                for f in sorted(
+                    self._media.formats,
+                    key=lambda x: (
+                        1 if (x.has_video and x.has_audio) else 0,
+                        x.height or 0,
+                        x.audio_bitrate_kbps or 0,
+                    ),
+                    reverse=True,
+                ):
+                    kind = (
+                        "Video+Audio"
+                        if (f.has_video and f.has_audio)
+                        else ("Video only" if f.has_video else "Audio only")
+                    )
+                    lbl = f"{f.quality_label} • {f.ext.upper()} [{kind}]"
+                    if f.filesize_bytes:
+                        lbl = f"{lbl} ({f.display_size})"
+                    self.quality_combo.addItem(lbl, {"res": f.resolution or "best", "fmt": f})
+                self.quality_note_label.setText(
+                    "Downloads the selected original source stream without re-encoding."
+                )
+            else:
+                ext = (self._media.original_ext or "file").upper()
+                resume_note = (
+                    "Supports multi-connection & resume."
+                    if self._media.supports_range
+                    else "Single-connection download (server does not advertise Range support)."
+                )
+                self.quality_note_label.setText(f"Original {ext} file preserved. {resume_note}")
 
         self.format_combo.blockSignals(False)
         self.quality_combo.blockSignals(False)
@@ -392,23 +454,30 @@ class ContentPreviewScreen(QWidget):
             "does not improve original audio quality."
         )
 
+    @staticmethod
+    def _format_video_label(base: str, matched: FormatOption, *, include_combined: bool) -> str:
+        extra: list[str] = [matched.ext.upper()]
+        if matched.fps:
+            extra.append(f"{int(matched.fps)}fps")
+        if matched.vcodec:
+            extra.append(matched.vcodec.split(".")[0])
+        if include_combined:
+            extra.append("Video+Audio" if matched.has_audio else "Merged w/ Audio")
+        if matched.filesize_bytes:
+            extra.append(matched.display_size)
+        return f"{base}  ({', '.join(extra)})"
+
     def _update_estimated_size(self) -> None:
         if self._media is None:
             return
-        cat = self.category_combo.currentData()
-        if cat in {"video", "video_only"}:
-            res = self.quality_combo.currentData()
-            matched = (
-                self._find_best_format_for_res(self._media, res)
-                if res and res != "best"
-                else None
+        q_data = self.quality_combo.currentData()
+        matched: FormatOption | None = q_data.get("fmt") if isinstance(q_data, dict) else None
+        if matched is not None and matched.filesize_bytes:
+            prefix = "~" if matched.filesize_is_estimate else ""
+            self.size_label.setText(
+                f"Estimated size: {prefix}{format_bytes(matched.filesize_bytes)}"
             )
-            if matched and matched.filesize_bytes:
-                prefix = "~" if matched.filesize_is_estimate else ""
-                self.size_label.setText(
-                    f"Estimated size: {prefix}{format_bytes(matched.filesize_bytes)}"
-                )
-                return
+            return
         if self._media.content_length:
             self.size_label.setText(f"Size: {format_bytes(self._media.content_length)}")
         else:
@@ -419,7 +488,10 @@ class ContentPreviewScreen(QWidget):
         candidates = [f for f in media.formats if f.resolution == res and f.has_video]
         if not candidates:
             return None
-        return max(candidates, key=lambda f: (f.filesize_bytes or 0, f.fps or 0))
+        return max(
+            candidates,
+            key=lambda f: (1 if f.has_audio else 0, f.filesize_bytes or 0, f.fps or 0),
+        )
 
     def _choose_directory(self) -> None:
         chosen = QFileDialog.getExistingDirectory(
@@ -434,14 +506,26 @@ class ContentPreviewScreen(QWidget):
             return
         cat = str(self.category_combo.currentData() or "original")
         fmt = self.format_combo.currentData()
-        res = self.quality_combo.currentData()
+        q_data = self.quality_combo.currentData()
         br = self.bitrate_combo.currentData()
 
-        source_fmt_id = None
-        if cat in {"video", "video_only"} and res and res != "best":
+        res: str | None = None
+        matched_fmt: FormatOption | None = None
+        if isinstance(q_data, dict):
+            res = q_data.get("res")
+            matched_fmt = q_data.get("fmt")
+        elif isinstance(q_data, str):
+            res = q_data
+
+        source_fmt_id = matched_fmt.format_id if matched_fmt is not None else None
+        source_is_combined = bool(
+            matched_fmt is not None and matched_fmt.has_video and matched_fmt.has_audio
+        )
+        if source_fmt_id is None and cat in {"video", "video_only"} and res and res != "best":
             matched = self._find_best_format_for_res(self._media, str(res))
             if matched:
                 source_fmt_id = matched.format_id
+                source_is_combined = matched.has_video and matched.has_audio
 
         src_kbps = max(
             (f.audio_bitrate_kbps or 0.0 for f in self._media.formats if f.has_audio),
@@ -454,6 +538,7 @@ class ContentPreviewScreen(QWidget):
             target_resolution=str(res) if res else None,
             audio_bitrate=str(br) if br else None,
             source_format_id=source_fmt_id,
+            source_is_combined=source_is_combined,
             download_thumbnail=self.chk_thumbnail.isChecked(),
             download_subtitles=self.chk_subtitles.isChecked(),
             download_auto_captions=self.chk_auto_captions.isChecked(),

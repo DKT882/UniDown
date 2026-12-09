@@ -15,36 +15,56 @@ class MobileFormatOption {
   final String formatId;
   final String ext;
   final String qualityLabel;
+  final String category; // video_audio | audio | video_only | original
   final String? resolution;
   final int? filesizeBytes;
   final bool filesizeIsEstimate;
   final bool hasVideo;
   final bool hasAudio;
   final String mediaUrl;
+  final String? audioMediaUrl;
+  final String? muxFormat;
+  final Map<String, String> httpHeaders;
+  final Map<String, String> audioHttpHeaders;
 
   MobileFormatOption({
     required this.formatId,
     required this.ext,
     required this.qualityLabel,
+    this.category = 'video_audio',
     this.resolution,
     this.filesizeBytes,
     this.filesizeIsEstimate = false,
     this.hasVideo = false,
     this.hasAudio = false,
     required this.mediaUrl,
+    this.audioMediaUrl,
+    this.muxFormat,
+    this.httpHeaders = const {},
+    this.audioHttpHeaders = const {},
   });
+
+  static Map<String, String> _parseHeaders(dynamic raw) {
+    if (raw is! Map) return const {};
+    return raw.map((k, v) => MapEntry(k.toString(), v.toString()));
+  }
 
   factory MobileFormatOption.fromJson(Map<String, dynamic> json) {
     return MobileFormatOption(
       formatId: (json['format_id'] ?? 'default').toString(),
       ext: (json['ext'] ?? 'mp4').toString(),
       qualityLabel: (json['quality_label'] ?? 'Default').toString(),
+      category: (json['category'] ?? 'video_audio').toString(),
       resolution: json['resolution']?.toString(),
       filesizeBytes: json['filesize_bytes'] is num ? (json['filesize_bytes'] as num).toInt() : null,
       filesizeIsEstimate: json['filesize_is_estimate'] == true,
       hasVideo: json['has_video'] == true,
       hasAudio: json['has_audio'] == true,
       mediaUrl: (json['media_url'] ?? '').toString(),
+      audioMediaUrl: json['audio_media_url']?.toString(),
+      muxFormat: json['mux_format']?.toString(),
+      httpHeaders: _parseHeaders(json['http_headers']),
+      audioHttpHeaders: _parseHeaders(json['audio_http_headers']),
     );
   }
 }
@@ -124,6 +144,10 @@ class MobileDownloadTask {
   final String id;
   final String sourceUrl;
   final String downloadUrl;
+  final String? audioDownloadUrl;
+  final String? muxFormat;
+  final Map<String, String> httpHeaders;
+  final Map<String, String> audioHttpHeaders;
   final String filename;
   final String subfolder;
   final String platform;
@@ -141,6 +165,10 @@ class MobileDownloadTask {
     required this.id,
     required this.sourceUrl,
     required this.downloadUrl,
+    this.audioDownloadUrl,
+    this.muxFormat,
+    this.httpHeaders = const {},
+    this.audioHttpHeaders = const {},
     required this.filename,
     required this.subfolder,
     required this.platform,
@@ -161,4 +189,3 @@ class MobileDownloadTask {
     return (downloadedBytes / total).clamp(0.0, 1.0);
   }
 }
-

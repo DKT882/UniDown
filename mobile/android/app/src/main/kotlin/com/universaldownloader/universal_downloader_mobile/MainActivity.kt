@@ -2,6 +2,10 @@ package com.universaldownloader.universal_downloader_mobile
 
 import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -16,6 +20,7 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.regex.Pattern
 
@@ -95,6 +100,23 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "muxVideoAndAudio" -> {
+                        val videoPath = call.argument<String>("videoPath") ?: ""
+                        val audioPath = call.argument<String>("audioPath") ?: ""
+                        val outputPath = call.argument<String>("outputPath") ?: ""
+                        val muxFormat = call.argument<String>("muxFormat") ?: "mp4"
+                        executor.execute {
+                            try {
+                                muxStreams(videoPath, audioPath, outputPath, muxFormat)
+                                mainHandler.post { result.success(outputPath) }
+                            } catch (e: Exception) {
+                                mainHandler.post {
+                                    result.error("MUX_ERROR", e.message ?: "Failed merging video and audio", null)
+                                }
+                            }
+                        }
+                    }
+
                     "saveToDownloads" -> {
                         val tempPath = call.argument<String>("tempPath") ?: ""
                         val filename = call.argument<String>("filename") ?: "download.bin"
@@ -127,6 +149,131 @@ class MainActivity : FlutterActivity() {
             }
         }
         return null
+    }
+
+    private fun muxStreams(
+        videoPath: String,
+        audioPath: String,
+        outputPath: String,
+        muxFormat: String
+    ) {
+        val outputContainer = if (muxFormat.equals("webm", ignoreCase = true)) {
+            MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+        } else {
+            MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+        }
+
+        val videoExtractor = MediaExtractor()
+        val audioExtractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+
+        try {
+            videoExtractor.setDataSource(videoPath)
+            audioExtractor.setDataSource(audioPath)
+
+            var srcVideoTrack = -1
+            var videoFormat: MediaFormat? = null
+            for (i in 0 until videoExtractor.trackCount) {
+                val fmt = videoExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("video/")) {
+                    srcVideoTrack = i
+                    videoFormat = fmt
+                    break
+                }
+            }
+
+            var srcAudioTrack = -1
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until audioExtractor.trackCount) {
+                val fmt = audioExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    srcAudioTrack = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+
+            if (srcVideoTrack < 0 || videoFormat == null) {
+                throw IllegalStateException("No video track found to merge.")
+            }
+            if (srcAudioTrack < 0 || audioFormat == null) {
+                throw IllegalStateException("No audio track found to merge.")
+            }
+
+            videoExtractor.selectTrack(srcVideoTrack)
+            audioExtractor.selectTrack(srcAudioTrack)
+
+            muxer = MediaMuxer(outputPath, outputContainer)
+            val dstVideoTrack = muxer.addTrack(videoFormat)
+            val dstAudioTrack = muxer.addTrack(audioFormat)
+            muxer.start()
+
+            val maxV = if (videoFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            } else {
+                2 * 1024 * 1024
+            }
+            val maxA = if (audioFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            } else {
+                512 * 1024
+            }
+            val buffer = ByteBuffer.allocate(maxOf(maxV, maxA, 2 * 1024 * 1024))
+            val info = MediaCodec.BufferInfo()
+
+            // Copy video samples losslessly
+            while (true) {
+                buffer.clear()
+                val sampleSize = videoExtractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+                info.offset = 0
+                info.size = sampleSize
+                info.presentationTimeUs = videoExtractor.sampleTime
+                val flags = videoExtractor.sampleFlags
+                info.flags = if ((flags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else {
+                    0
+                }
+                muxer.writeSampleData(dstVideoTrack, buffer, info)
+                videoExtractor.advance()
+            }
+
+            // Copy audio samples losslessly
+            while (true) {
+                buffer.clear()
+                val sampleSize = audioExtractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+                info.offset = 0
+                info.size = sampleSize
+                info.presentationTimeUs = audioExtractor.sampleTime
+                val flags = audioExtractor.sampleFlags
+                info.flags = if ((flags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else {
+                    0
+                }
+                muxer.writeSampleData(dstAudioTrack, buffer, info)
+                audioExtractor.advance()
+            }
+
+            muxer.stop()
+        } finally {
+            try {
+                muxer?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                videoExtractor.release()
+            } catch (_: Exception) {
+            }
+            try {
+                audioExtractor.release()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun copyToPublicDownloads(

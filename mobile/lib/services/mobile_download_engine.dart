@@ -9,7 +9,7 @@ class _CancelSignal implements Exception {}
 
 class _PauseSignal implements Exception {}
 
-/// Analyzes direct HTTP URLs and executes multi-chunk / single-stream downloads on Android.
+/// Analyzes direct HTTP URLs and executes multi-chunk + muxed downloads on Android.
 class MobileDownloadEngine {
   int maxConcurrentDownloads = 2;
   int chunksPerDownload = 4;
@@ -64,14 +64,12 @@ class MobileDownloadEngine {
     }
   }
 
-  /// Analyze any URL using embedded Python (yt-dlp / gallery-dl) first, then direct HTTP probe.
   Future<MobileAnalysisResult> analyzeUrl(String rawUrl) async {
     final url = rawUrl.trim();
     if (!isValidHttpUrl(url)) {
       throw Exception('Please enter a valid HTTP or HTTPS link.');
     }
 
-    // Fast path for obvious direct static files
     final uri = Uri.parse(url);
     final lowerPath = uri.path.toLowerCase();
     const directExts = [
@@ -179,6 +177,7 @@ class MobileDownloadEngine {
             formatId: 'direct',
             ext: ext,
             qualityLabel: 'Original ($ext)',
+            category: 'original',
             filesizeBytes: totalBytes,
             hasVideo: ctype == 'video',
             hasAudio: ctype == 'audio',
@@ -204,6 +203,10 @@ class MobileDownloadEngine {
   Future<MobileDownloadTask> enqueue({
     required String sourceUrl,
     required String downloadUrl,
+    String? audioDownloadUrl,
+    String? muxFormat,
+    Map<String, String> httpHeaders = const {},
+    Map<String, String> audioHttpHeaders = const {},
     required String filename,
     required String contentType,
     required String platform,
@@ -215,6 +218,10 @@ class MobileDownloadEngine {
       id: id,
       sourceUrl: sourceUrl,
       downloadUrl: downloadUrl,
+      audioDownloadUrl: audioDownloadUrl,
+      muxFormat: muxFormat,
+      httpHeaders: httpHeaders,
+      audioHttpHeaders: audioHttpHeaders,
       filename: sanitizeFilename(filename),
       subfolder: subfolderForContentType(contentType),
       platform: platform,
@@ -317,22 +324,74 @@ class MobileDownloadEngine {
       task.statusNote = 'Connecting...';
       _notify();
 
-      final uri = Uri.parse(task.downloadUrl);
-      final probe = await _probeLengthAndRange(client, uri);
-      final totalBytes = probe.$1 ?? task.totalBytes;
-      final supportsRange = probe.$2;
-      task.totalBytes = totalBytes;
+      final needsMux = task.audioDownloadUrl != null && task.audioDownloadUrl!.isNotEmpty;
+      final finalTempFile = File('${taskDir.path}/${task.filename}');
 
-      final mergedTemp = File('${taskDir.path}/${task.filename}');
-      final chunkCount = chunksPerDownload;
-
-      if (supportsRange && totalBytes != null && totalBytes >= 256 * 1024 && chunkCount > 1) {
-        await _downloadMultipart(client, uri, task, taskDir, mergedTemp, totalBytes, chunkCount);
+      if (!needsMux) {
+        await _downloadStreamToFile(
+          client: client,
+          uri: Uri.parse(task.downloadUrl),
+          headers: task.httpHeaders,
+          task: task,
+          workDir: Directory('${taskDir.path}/primary'),
+          outputFile: finalTempFile,
+          baseDownloaded: 0,
+          combinedTotalOverride: task.totalBytes,
+        );
       } else {
-        task.statusNote = supportsRange
-            ? 'Downloading (single stream)...'
-            : 'Single-connection (server does not support Range)';
-        await _downloadSingle(client, uri, task, taskDir, mergedTemp, totalBytes, supportsRange);
+        final vDir = Directory('${taskDir.path}/video');
+        final aDir = Directory('${taskDir.path}/audio');
+        final ext = task.muxFormat ?? 'mp4';
+        final vFile = File('${taskDir.path}/video_track.$ext');
+        final aFile = File('${taskDir.path}/audio_track.$ext');
+
+        final vProbe = await _probeLengthAndRange(client, Uri.parse(task.downloadUrl), task.httpHeaders);
+        final aProbe = await _probeLengthAndRange(client, Uri.parse(task.audioDownloadUrl!), task.audioHttpHeaders);
+        final knownCombined = (vProbe.$1 != null && aProbe.$1 != null)
+            ? (vProbe.$1! + aProbe.$1!)
+            : task.totalBytes;
+        task.totalBytes = knownCombined;
+
+        task.statusNote = 'Downloading video stream...';
+        _notify();
+        await _downloadStreamToFile(
+          client: client,
+          uri: Uri.parse(task.downloadUrl),
+          headers: task.httpHeaders,
+          task: task,
+          workDir: vDir,
+          outputFile: vFile,
+          baseDownloaded: 0,
+          combinedTotalOverride: knownCombined,
+        );
+
+        final vSize = vFile.existsSync() ? vFile.lengthSync() : 0;
+        task.statusNote = 'Downloading audio stream...';
+        _notify();
+        await _downloadStreamToFile(
+          client: client,
+          uri: Uri.parse(task.audioDownloadUrl!),
+          headers: task.audioHttpHeaders,
+          task: task,
+          workDir: aDir,
+          outputFile: aFile,
+          baseDownloaded: vSize,
+          combinedTotalOverride: knownCombined,
+        );
+
+        if (_cancelFlags[task.id] == true) throw _CancelSignal();
+        task.status = MobileDownloadStatus.merging;
+        task.statusNote = 'Merging video & audio...';
+        task.speedBps = 0;
+        task.activeConnections = 0;
+        _notify();
+
+        await AndroidBridge.muxVideoAndAudio(
+          videoPath: vFile.path,
+          audioPath: aFile.path,
+          outputPath: finalTempFile.path,
+          muxFormat: ext,
+        );
       }
 
       if (_cancelFlags[task.id] == true) throw _CancelSignal();
@@ -344,7 +403,7 @@ class MobileDownloadEngine {
       _notify();
 
       final savedPath = await AndroidBridge.saveToDownloads(
-        tempPath: mergedTemp.path,
+        tempPath: finalTempFile.path,
         filename: task.filename,
         subfolder: task.subfolder,
       );
@@ -385,13 +444,80 @@ class MobileDownloadEngine {
     }
   }
 
-  Future<(int?, bool)> _probeLengthAndRange(HttpClient client, Uri uri) async {
+  Future<void> _downloadStreamToFile({
+    required HttpClient client,
+    required Uri uri,
+    required Map<String, String> headers,
+    required MobileDownloadTask task,
+    required Directory workDir,
+    required File outputFile,
+    required int baseDownloaded,
+    required int? combinedTotalOverride,
+  }) async {
+    if (outputFile.existsSync() && outputFile.lengthSync() > 0) {
+      return;
+    }
+    if (!workDir.existsSync()) workDir.createSync(recursive: true);
+
+    final probe = await _probeLengthAndRange(client, uri, headers);
+    final streamTotal = probe.$1;
+    final supportsRange = probe.$2;
+    if (combinedTotalOverride == null && streamTotal != null) {
+      task.totalBytes = streamTotal;
+    }
+
+    final chunkCount = chunksPerDownload;
+    if (supportsRange && streamTotal != null && streamTotal >= 256 * 1024 && chunkCount > 1) {
+      await _downloadMultipart(
+        client,
+        uri,
+        headers,
+        task,
+        workDir,
+        outputFile,
+        streamTotal,
+        chunkCount,
+        baseDownloaded,
+      );
+    } else {
+      await _downloadSingle(
+        client,
+        uri,
+        headers,
+        task,
+        workDir,
+        outputFile,
+        streamTotal,
+        supportsRange,
+        baseDownloaded,
+      );
+    }
+  }
+
+  static void _applyHeaders(HttpClientRequest req, Map<String, String> headers) {
+    headers.forEach((k, v) {
+      if (k.toLowerCase() != 'range' && k.toLowerCase() != 'host') {
+        req.headers.set(k, v);
+      }
+    });
+    if (!headers.keys.any((k) => k.toLowerCase() == 'user-agent')) {
+      req.headers.set(HttpHeaders.userAgentHeader, 'UniversalDownloader/1.0');
+    }
+  }
+
+  Future<(int?, bool)> _probeLengthAndRange(
+    HttpClient client,
+    Uri uri,
+    Map<String, String> headers,
+  ) async {
     try {
       var req = await client.openUrl('HEAD', uri);
+      _applyHeaders(req, headers);
       var resp = await req.close();
       await resp.drain();
       if (resp.statusCode == 405 || resp.statusCode == 403 || resp.statusCode == 501) {
         req = await client.openUrl('GET', uri);
+        _applyHeaders(req, headers);
         req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
         resp = await req.close();
         await resp.drain();
@@ -414,20 +540,22 @@ class MobileDownloadEngine {
   Future<void> _downloadMultipart(
     HttpClient client,
     Uri uri,
+    Map<String, String> headers,
     MobileDownloadTask task,
-    Directory taskDir,
+    Directory workDir,
     File outputFile,
-    int totalBytes,
+    int streamTotal,
     int chunkCount,
+    int baseDownloaded,
   ) async {
-    final base = totalBytes ~/ chunkCount;
-    final rem = totalBytes % chunkCount;
+    final base = streamTotal ~/ chunkCount;
+    final rem = streamTotal % chunkCount;
     final ranges = <(int, int, File)>[];
     var offset = 0;
     for (var i = 0; i < chunkCount; i++) {
       final span = base + (i < rem ? 1 : 0);
       final end = offset + span - 1;
-      ranges.add((offset, end, File('${taskDir.path}/chunk_$i.part')));
+      ranges.add((offset, end, File('${workDir.path}/chunk_$i.part')));
       offset = end + 1;
     }
 
@@ -453,7 +581,7 @@ class MobileDownloadEngine {
       lastEmit = now;
       final dl = chunkProgress.fold(0, (a, b) => a + b);
       final secs = max(0.05, now.difference(startedAt).inMilliseconds / 1000.0);
-      task.downloadedBytes = dl;
+      task.downloadedBytes = baseDownloaded + dl;
       task.speedBps = max(0, dl - initialBytes) / secs;
       task.activeConnections = activeConns;
       task.statusNote = 'Downloading ($activeConns connections)';
@@ -472,6 +600,7 @@ class MobileDownloadEngine {
         IOSink? sink;
         try {
           final req = await client.openUrl('GET', uri);
+          _applyHeaders(req, headers);
           req.headers.set(HttpHeaders.rangeHeader, 'bytes=${start + written}-$end');
           final resp = await req.close();
           if (resp.statusCode != 206 && resp.statusCode != 200) {
@@ -500,10 +629,6 @@ class MobileDownloadEngine {
     if (_cancelFlags[task.id] == true) throw _CancelSignal();
     if (_pauseFlags[task.id] == true) throw _PauseSignal();
 
-    task.status = MobileDownloadStatus.merging;
-    task.statusNote = 'Merging chunks...';
-    _notify();
-
     final outSink = outputFile.openWrite();
     try {
       for (final (_, _, partFile) in ranges) {
@@ -518,23 +643,26 @@ class MobileDownloadEngine {
   Future<void> _downloadSingle(
     HttpClient client,
     Uri uri,
+    Map<String, String> headers,
     MobileDownloadTask task,
-    Directory taskDir,
+    Directory workDir,
     File outputFile,
-    int? totalBytes,
+    int? streamTotal,
     bool supportsRange,
+    int baseDownloaded,
   ) async {
-    final partFile = File('${taskDir.path}/single.part');
+    final partFile = File('${workDir.path}/single.part');
     var offset = 0;
     if (supportsRange && partFile.existsSync()) {
       offset = partFile.lengthSync();
-      if (totalBytes != null && offset > totalBytes) {
+      if (streamTotal != null && offset > streamTotal) {
         partFile.deleteSync();
         offset = 0;
       }
     }
 
     final req = await client.openUrl('GET', uri);
+    _applyHeaders(req, headers);
     if (offset > 0 && supportsRange) {
       req.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
     }
@@ -561,7 +689,7 @@ class MobileDownloadEngine {
         if (now.difference(lastEmit).inMilliseconds >= 120) {
           lastEmit = now;
           final secs = max(0.05, now.difference(startedAt).inMilliseconds / 1000.0);
-          task.downloadedBytes = written;
+          task.downloadedBytes = baseDownloaded + written;
           task.speedBps = (written - offset) / secs;
           _notify();
         }
@@ -573,4 +701,3 @@ class MobileDownloadEngine {
     partFile.renameSync(outputFile.path);
   }
 }
-
