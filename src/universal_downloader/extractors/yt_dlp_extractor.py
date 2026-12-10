@@ -1,7 +1,9 @@
 """yt-dlp extractor integration with metadata normalization and playlist support."""
 
 import asyncio
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import yt_dlp
 from yt_dlp.utils import DownloadError
@@ -17,6 +19,7 @@ from universal_downloader.core.exceptions import (
 from universal_downloader.extractors.base import BaseExtractor
 from universal_downloader.models.media import FormatOption, MediaMetadata, SubtitleTrack
 from universal_downloader.models.playlist import AnalysisResult, PlaylistInfo, PlaylistItem
+from universal_downloader.utils.file_utils import sanitize_filename
 from universal_downloader.utils.validators import extract_domain
 
 
@@ -48,12 +51,13 @@ class YtDlpExtractor(BaseExtractor):
         cancel_event: asyncio.Event | None = None,
         proxy_url: str = "",
         timeout: float = 20.0,
+        cookies_file: str = "",
     ) -> AnalysisResult:
         if cancel_event and cancel_event.is_set():
             raise AnalysisCancelledError("URL analysis was cancelled.")
 
         info = await asyncio.to_thread(
-            self._extract_sync, url, cancel_event, proxy_url, timeout
+            self._extract_sync, url, cancel_event, proxy_url, timeout, cookies_file
         )
         if cancel_event and cancel_event.is_set():
             raise AnalysisCancelledError("URL analysis was cancelled.")
@@ -69,18 +73,25 @@ class YtDlpExtractor(BaseExtractor):
         cancel_event: asyncio.Event | None,
         proxy_url: str,
         timeout: float,
+        cookies_file: str = "",
     ) -> dict[str, Any]:
+        is_instagram = "instagram.com" in extract_domain(url)
         ydl_opts: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
             "ignoreerrors": True,
+            "ignore_no_formats_error": is_instagram,
             "extract_flat": "in_playlist",
             "socket_timeout": timeout,
             "noplaylist": False,
         }
         if proxy_url:
             ydl_opts["proxy"] = proxy_url
+        if cookies_file and Path(cookies_file).is_file():
+            ydl_opts["cookiefile"] = cookies_file
+
+        captured_errors: list[str] = []
 
         class _SilentLogger:
             def debug(self, msg: str) -> None:
@@ -91,7 +102,12 @@ class YtDlpExtractor(BaseExtractor):
                 pass
 
             def error(self, msg: str) -> None:
-                pass
+                if is_instagram and (
+                    "no video formats found" in msg.lower()
+                    or "no video in this post" in msg.lower()
+                ):
+                    return
+                captured_errors.append(msg)
 
         ydl_opts["logger"] = _SilentLogger()
 
@@ -106,6 +122,8 @@ class YtDlpExtractor(BaseExtractor):
             raise self._map_ydl_error(str(exc)) from exc
 
         if not info:
+            if captured_errors:
+                raise self._map_ydl_error(captured_errors[-1])
             raise ContentUnavailableError(
                 "This content is unavailable, removed, or could not be extracted."
             )
@@ -177,6 +195,52 @@ class YtDlpExtractor(BaseExtractor):
                 if entry.get("formats")
                 else None
             )
+
+            # Photo carousel items (e.g., Instagram photo slides) carry no video formats
+            # but include full-resolution CDN image URLs inside `thumbnails`.
+            if (
+                item_meta is None
+                and not entry.get("formats")
+                and thumb
+                and self._supports_photo_fallback(url, platform)
+            ):
+                img_ext = self._infer_image_ext(thumb)
+                uploader_name = str(
+                    entry.get("channel") or entry.get("uploader") or platform
+                )
+                photo_title = (
+                    f"Photo {idx} - {uploader_name}"
+                    if title.startswith("Video by ")
+                    else (f"{title} (#{idx})" if len(raw_entries) > 1 else title)
+                )
+                ctype = ContentType.GIF if img_ext == "gif" else ContentType.SINGLE_IMAGE
+                item_meta = MediaMetadata(
+                    url=thumb,
+                    extractor=self.name,
+                    platform=platform,
+                    content_type=ctype,
+                    title=photo_title,
+                    uploader=entry.get("uploader") or entry.get("channel"),
+                    thumbnail_url=thumb,
+                    original_ext=img_ext,
+                    formats=[
+                        FormatOption(
+                            format_id="original",
+                            ext=img_ext,
+                            quality_label=f"Original ({img_ext.upper()})",
+                            has_video=False,
+                            has_audio=False,
+                            media_url=thumb,
+                        )
+                    ],
+                    direct_url=thumb,
+                    filename_hint=f"{sanitize_filename(photo_title)}.{img_ext}",
+                )
+                entry_url = thumb
+                title = photo_title
+                is_avail = True
+                reason = None
+
             if item_meta and item_meta.content_length:
                 total_estimated += item_meta.content_length
                 has_any_size = True
@@ -208,11 +272,22 @@ class YtDlpExtractor(BaseExtractor):
                     playlist_thumb = item.thumbnail_url
                     break
 
+        avail_types = {
+            item.metadata.content_type
+            for item in items
+            if item.is_available and item.metadata is not None
+        }
+        col_content_type = (
+            ContentType.GALLERY
+            if avail_types and avail_types <= {ContentType.SINGLE_IMAGE, ContentType.GIF}
+            else ContentType.PLAYLIST
+        )
+
         return PlaylistInfo(
             url=url,
             extractor=self.name,
             platform=platform,
-            content_type=ContentType.PLAYLIST,
+            content_type=col_content_type,
             title=str(info.get("title") or f"{platform} Playlist"),
             uploader=info.get("uploader") or info.get("channel"),
             thumbnail_url=playlist_thumb,
@@ -225,6 +300,46 @@ class YtDlpExtractor(BaseExtractor):
         self, url: str, platform: str, info: dict[str, Any]
     ) -> MediaMetadata:
         raw_formats = list(info.get("formats") or [])
+        thumb_url = self._pick_thumbnail(info)
+        if (
+            not raw_formats
+            and not info.get("url")
+            and thumb_url
+            and self._supports_photo_fallback(url, platform)
+        ):
+            img_ext = self._infer_image_ext(thumb_url)
+            raw_title = str(info.get("title") or "Untitled Image")
+            title = (
+                f"Photo by {info.get('channel') or info.get('uploader') or raw_title[9:]}"
+                if raw_title.startswith("Video by ")
+                else raw_title
+            )
+            ctype = ContentType.GIF if img_ext == "gif" else ContentType.SINGLE_IMAGE
+            return MediaMetadata(
+                url=url,
+                extractor=self.name,
+                platform=platform,
+                content_type=ctype,
+                title=title,
+                description=info.get("description"),
+                uploader=info.get("uploader") or info.get("channel") or info.get("creator"),
+                thumbnail_url=thumb_url,
+                original_ext=img_ext,
+                formats=[
+                    FormatOption(
+                        format_id="original",
+                        ext=img_ext,
+                        quality_label=f"Original ({img_ext.upper()})",
+                        has_video=False,
+                        has_audio=False,
+                        media_url=thumb_url,
+                    )
+                ],
+                direct_url=thumb_url,
+                filename_hint=f"{sanitize_filename(title)}.{img_ext}",
+                supports_range=True,
+            )
+
         formats: list[FormatOption] = []
         resolutions_seen: list[str] = []
 
@@ -360,6 +475,15 @@ class YtDlpExtractor(BaseExtractor):
             if isinstance(last, dict) and last.get("url"):
                 return str(last["url"])
         return None
+
+    @staticmethod
+    def _supports_photo_fallback(url: str, platform: str) -> bool:
+        return "instagram" in platform.lower() or "instagram.com" in extract_domain(url)
+
+    @staticmethod
+    def _infer_image_ext(img_url: str) -> str:
+        ext = Path(urlparse(img_url).path).suffix.lstrip(".").lower()
+        return ext if ext in {"jpg", "jpeg", "png", "webp", "gif", "bmp"} else "jpg"
 
     @staticmethod
     def _safe_int(val: Any) -> int | None:

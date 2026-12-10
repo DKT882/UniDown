@@ -32,11 +32,13 @@ class AndroidBridge {
     String url, {
     String proxyUrl = '',
     double timeout = 20.0,
+    String cookiesPath = '',
   }) async {
     final rawJson = await _method.invokeMethod<String>('analyzeMedia', {
       'url': url,
       'proxyUrl': proxyUrl,
       'timeout': timeout,
+      'cookiesPath': cookiesPath,
     });
     if (rawJson == null || rawJson.isEmpty) {
       return {'ok': false, 'fallback_direct': true, 'error': 'Empty response'};
@@ -72,6 +74,21 @@ class AndroidBridge {
     final label = raw['label']?.toString() ?? 'Selected Folder';
     if (uri.isEmpty) return null;
     return (uri: uri, label: label);
+  }
+
+  static Future<({String path, String label})?> pickCookiesFile() async {
+    final raw = await _method.invokeMethod<Map<Object?, Object?>>('pickCookiesFile');
+    if (raw == null) return null;
+    final path = raw['path']?.toString() ?? '';
+    final label = raw['label']?.toString() ?? 'cookies.txt';
+    if (path.isEmpty) return null;
+    return (path: path, label: label);
+  }
+
+  static Future<void> clearCookiesFile() async {
+    try {
+      await _method.invokeMethod('clearCookiesFile');
+    } catch (_) {}
   }
 
   static Future<({String displayPath, String uri})> saveToDownloads({

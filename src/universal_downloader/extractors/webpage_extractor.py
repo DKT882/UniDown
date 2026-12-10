@@ -249,7 +249,9 @@ class WebPageExtractor(BaseExtractor):
                 )
             if "instagram.com" in domain:
                 raise RestrictedContentError(
-                    "Instagram restricted anonymous access to this post or requires login."
+                    "Instagram restricted anonymous access or rate-limited this post. "
+                    "Try again later, or import browser cookies.txt in Settings -> Advanced "
+                    "for login-protected posts."
                 )
             raise UnsupportedURLError(
                 "No downloadable media, PDF, or file links were found on this webpage."

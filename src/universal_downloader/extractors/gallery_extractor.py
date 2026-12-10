@@ -45,12 +45,13 @@ class GalleryDlExtractor(BaseExtractor):
         cancel_event: asyncio.Event | None = None,
         proxy_url: str = "",
         timeout: float = 20.0,
+        cookies_file: str = "",
     ) -> AnalysisResult:
         if cancel_event and cancel_event.is_set():
             raise AnalysisCancelledError("URL analysis was cancelled.")
 
         urls, meta_list, post_meta, exc = await asyncio.to_thread(
-            self._extract_sync, url, cancel_event, proxy_url, timeout
+            self._extract_sync, url, cancel_event, proxy_url, timeout, cookies_file
         )
         if cancel_event and cancel_event.is_set():
             raise AnalysisCancelledError("URL analysis was cancelled.")
@@ -69,9 +70,12 @@ class GalleryDlExtractor(BaseExtractor):
         cancel_event: asyncio.Event | None,
         proxy_url: str,
         timeout: float,
+        cookies_file: str = "",
     ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]], Exception | None]:
         if proxy_url:
             gdl_config.set(("extractor",), "proxy", proxy_url)
+        if cookies_file and Path(cookies_file).is_file():
+            gdl_config.set(("extractor",), "cookies", cookies_file)
         gdl_config.set(("extractor",), "timeout", timeout)
 
         max_items = self.max_gallery_items

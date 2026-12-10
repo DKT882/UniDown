@@ -56,6 +56,7 @@ class AppSettings(BaseModel):
     # Advanced
     ffmpeg_path: str = ""
     proxy_url: str = ""
+    cookies_file: str = ""
     temp_dir: str = Field(default_factory=lambda: str(get_default_temp_dir()))
     log_level: str = "INFO"
 
@@ -104,6 +105,11 @@ class AppSettings(BaseModel):
         if not cleaned.startswith(("http://", "https://", "socks5://", "socks5h://")):
             raise ValueError("Proxy URL must start with http://, https://, or socks5://")
         return cleaned
+
+    @field_validator("cookies_file")
+    @classmethod
+    def validate_cookies_file(cls, value: str) -> str:
+        return value.strip()
 
     @field_validator("default_download_dir", "temp_dir")
     @classmethod

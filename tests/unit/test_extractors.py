@@ -377,3 +377,79 @@ def test_registry_prioritizes_gallery_dl_for_instagram_carousel() -> None:
     reg = ExtractorRegistry()
     ordered = reg._order_candidates("https://www.instagram.com/p/C123456/")
     assert ordered[0].name == "gallery_dl"
+
+
+def test_yt_dlp_normalizes_instagram_photo_carousel_and_single_photo() -> None:
+    extractor = YtDlpExtractor()
+    raw_carousel = {
+        "_type": "playlist",
+        "title": "Post by creator",
+        "extractor_key": "Instagram",
+        "entries": [
+            {
+                "id": "p1",
+                "title": "Video by creator",
+                "channel": "creator",
+                "webpage_url": "https://www.instagram.com/p/ABC/",
+                "formats": [],
+                "thumbnails": [
+                    {"url": "https://cdn.example.com/p1_s150.jpg"},
+                    {"url": "https://cdn.example.com/p1_full.jpg"},
+                ],
+            },
+            {
+                "id": "p2",
+                "title": "Video by creator",
+                "channel": "creator",
+                "webpage_url": "https://www.instagram.com/p/ABC/",
+                "formats": [
+                    {
+                        "format_id": "dash-1",
+                        "ext": "mp4",
+                        "height": 1080,
+                        "vcodec": "avc1",
+                        "acodec": "mp4a.40.2",
+                        "url": "https://cdn.example.com/p2_vid.mp4",
+                    }
+                ],
+                "thumbnails": [{"url": "https://cdn.example.com/p2_thumb.jpg"}],
+            },
+        ],
+    }
+    res_mixed = extractor.normalize_info("https://www.instagram.com/p/ABC/", raw_carousel)
+    assert res_mixed.is_collection
+    assert res_mixed.playlist is not None
+    assert res_mixed.playlist.item_count == 2
+    assert res_mixed.playlist.items[0].url == "https://cdn.example.com/p1_full.jpg"
+    assert res_mixed.playlist.items[0].metadata is not None
+    assert res_mixed.playlist.items[0].metadata.content_type == ContentType.SINGLE_IMAGE
+    assert res_mixed.playlist.items[1].metadata is not None
+    assert res_mixed.playlist.items[1].metadata.content_type == ContentType.SINGLE_VIDEO
+
+    # Photo-only carousel -> classified as GALLERY
+    raw_photos_only = {
+        "_type": "playlist",
+        "title": "Post by creator",
+        "extractor_key": "Instagram",
+        "entries": [raw_carousel["entries"][0]],
+    }
+    res_gallery = extractor.normalize_info("https://www.instagram.com/p/ABC/", raw_photos_only)
+    assert res_gallery.playlist is not None
+    assert res_gallery.playlist.content_type == ContentType.GALLERY
+
+    # Single photo Instagram post -> SINGLE_IMAGE
+    res_single = extractor.normalize_info(
+        "https://www.instagram.com/p/SINGLE/",
+        {
+            "id": "SINGLE",
+            "title": "Video by creator",
+            "channel": "creator",
+            "extractor_key": "Instagram",
+            "formats": [],
+            "thumbnails": [{"url": "https://cdn.example.com/single_full.jpg"}],
+        },
+    )
+    assert not res_single.is_collection
+    assert res_single.media is not None
+    assert res_single.media.content_type == ContentType.SINGLE_IMAGE
+    assert res_single.media.direct_url == "https://cdn.example.com/single_full.jpg"

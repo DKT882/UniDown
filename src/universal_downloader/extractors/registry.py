@@ -1,6 +1,7 @@
 """Extensible extractor registry with smart routing and universal fallback."""
 
 import asyncio
+import inspect
 import re
 
 from universal_downloader.core.exceptions import (
@@ -58,6 +59,7 @@ class ExtractorRegistry:
         cancel_event: asyncio.Event | None = None,
         proxy_url: str = "",
         timeout: float = 20.0,
+        cookies_file: str = "",
     ) -> AnalysisResult:
         """Analyze URL using ordered extractors with clean fallback."""
         candidates = self._order_candidates(url)
@@ -71,12 +73,14 @@ class ExtractorRegistry:
 
             logger.debug("Trying extractor '%s' for URL", extractor.name)
             try:
-                return await extractor.analyze(
-                    url,
-                    cancel_event=cancel_event,
-                    proxy_url=proxy_url,
-                    timeout=timeout,
-                )
+                kwargs = {
+                    "cancel_event": cancel_event,
+                    "proxy_url": proxy_url,
+                    "timeout": timeout,
+                }
+                if "cookies_file" in inspect.signature(extractor.analyze).parameters:
+                    kwargs["cookies_file"] = cookies_file
+                return await extractor.analyze(url, **kwargs)
             except AnalysisCancelledError:
                 raise
             except RestrictedContentError as exc:

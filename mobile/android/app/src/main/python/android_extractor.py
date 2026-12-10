@@ -148,6 +148,15 @@ def _build_format_entry(
     }
 
 
+def _infer_image_ext(img_url):
+    ext = Path(urlparse(str(img_url)).path).suffix.lstrip(".").lower()
+    return ext if ext in {"jpg", "jpeg", "png", "webp", "gif", "bmp"} else "jpg"
+
+
+def _supports_photo_fallback(url, platform):
+    return "instagram" in platform.lower() or "instagram.com" in urlparse(url).netloc.lower()
+
+
 def _normalize_ytdlp_media(url, info, platform):
     raw_formats = list(info.get("formats") or [])
     if not raw_formats and info.get("url"):
@@ -163,6 +172,40 @@ def _normalize_ytdlp_media(url, info, platform):
                 "http_headers": info.get("http_headers"),
             }
         ]
+
+    if not raw_formats:
+        img_url = _pick_thumbnail(info)
+        if img_url and _supports_photo_fallback(url, platform):
+            ext = _infer_image_ext(img_url)
+            raw_title = str(info.get("title") or "Untitled Image")
+            title = (
+                f"Photo by {info.get('channel') or info.get('uploader') or raw_title[9:]}"
+                if raw_title.startswith("Video by ")
+                else raw_title
+            )
+            mtype = "gif" if ext == "gif" else "image"
+            return {
+                "is_collection": False,
+                "extractor": "yt_dlp",
+                "platform": platform,
+                "content_type": mtype,
+                "title": title,
+                "description": info.get("description"),
+                "uploader": info.get("uploader") or info.get("channel"),
+                "thumbnail_url": img_url,
+                "formats": [
+                    _build_format_entry(
+                        format_id="original",
+                        ext=ext,
+                        quality_label=f"Original ({ext.upper()})",
+                        category="original",
+                        has_video=False,
+                        has_audio=False,
+                        media_url=img_url,
+                        http_headers=_clean_headers(info.get("http_headers")),
+                    )
+                ],
+            }
 
     combined_streams = []
     video_only_streams = []
@@ -410,7 +453,7 @@ def _normalize_ytdlp_media(url, info, platform):
     }
 
 
-def _try_ytdlp(url, proxy_url="", timeout=20.0, *, allow_generic=False):
+def _try_ytdlp(url, proxy_url="", timeout=20.0, *, allow_generic=False, cookies_path=""):
     import yt_dlp
 
     if not allow_generic:
@@ -422,27 +465,50 @@ def _try_ytdlp(url, proxy_url="", timeout=20.0, *, allow_generic=False):
         if not has_specific:
             return None
 
+    is_instagram = "instagram.com" in urlparse(url).netloc.lower()
+    captured_errors = []
+
+    class _SilentLogger:
+        def debug(self, msg):
+            pass
+
+        def warning(self, msg):
+            pass
+
+        def error(self, msg):
+            lower = str(msg).lower()
+            if is_instagram and ("no video formats found" in lower or "no video in this post" in lower):
+                return
+            captured_errors.append(str(msg))
+
     opts = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
         "ignoreerrors": True,
+        "ignore_no_formats_error": is_instagram,
         "extract_flat": "in_playlist",
         "socket_timeout": float(timeout),
+        "logger": _SilentLogger(),
     }
     if proxy_url:
         opts["proxy"] = proxy_url
+    if cookies_path and os.path.isfile(cookies_path):
+        opts["cookiefile"] = cookies_path
 
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
     if not info:
+        if captured_errors:
+            raise RuntimeError(captured_errors[-1])
         return None
 
     platform = str(info.get("extractor_key") or info.get("extractor") or urlparse(url).netloc)
     if info.get("_type") == "playlist" or info.get("entries") is not None:
+        raw_entries = list(info.get("entries") or [])
         items = []
         avail_count = 0
-        for idx, entry in enumerate(list(info.get("entries") or []), start=1):
+        for idx, entry in enumerate(raw_entries, start=1):
             if entry is None:
                 items.append(
                     {
@@ -455,6 +521,54 @@ def _try_ytdlp(url, proxy_url="", timeout=20.0, *, allow_generic=False):
                     }
                 )
                 continue
+
+            entry_thumb = _pick_thumbnail(entry)
+            if entry.get("formats"):
+                norm = _normalize_ytdlp_media(url, entry, platform)
+                if norm and norm.get("formats"):
+                    avail_count += 1
+                    raw_t = str(entry.get("title") or norm.get("title") or f"Item #{idx}")
+                    item_title = f"{raw_t} (#{idx})" if len(raw_entries) > 1 and raw_t.startswith("Video by ") else raw_t
+                    items.append(
+                        {
+                            "index": idx,
+                            "url": str(entry.get("webpage_url") or entry.get("url") or url),
+                            "title": item_title,
+                            "duration_seconds": _safe_float(entry.get("duration")),
+                            "thumbnail_url": entry_thumb,
+                            "media_type": norm["content_type"] if norm["content_type"] in {"video", "audio"} else "video",
+                            "formats": norm["formats"],
+                            "http_headers": _clean_headers(entry.get("http_headers") or info.get("http_headers")),
+                            "is_available": True,
+                        }
+                    )
+                    continue
+
+            if not entry.get("formats") and entry_thumb and _supports_photo_fallback(url, platform):
+                img_ext = _infer_image_ext(entry_thumb)
+                uploader_name = str(entry.get("channel") or entry.get("uploader") or platform)
+                raw_t = str(entry.get("title") or f"Photo {idx}")
+                photo_title = (
+                    f"Photo {idx} - {uploader_name}"
+                    if raw_t.startswith("Video by ")
+                    else (f"{raw_t} (#{idx})" if len(raw_entries) > 1 else raw_t)
+                )
+                avail_count += 1
+                items.append(
+                    {
+                        "index": idx,
+                        "url": entry_thumb,
+                        "title": photo_title,
+                        "duration_seconds": None,
+                        "thumbnail_url": entry_thumb,
+                        "ext": img_ext,
+                        "media_type": "gif" if img_ext == "gif" else "image",
+                        "http_headers": _clean_headers(entry.get("http_headers") or info.get("http_headers")),
+                        "is_available": True,
+                    }
+                )
+                continue
+
             eurl = str(entry.get("webpage_url") or entry.get("url") or "")
             is_avail = bool(eurl)
             if is_avail:
@@ -468,33 +582,44 @@ def _try_ytdlp(url, proxy_url="", timeout=20.0, *, allow_generic=False):
                     "url": eurl,
                     "title": str(entry.get("title") or f"Item #{idx}"),
                     "duration_seconds": _safe_float(entry.get("duration")),
-                    "thumbnail_url": _pick_thumbnail(entry),
+                    "thumbnail_url": entry_thumb,
                     "media_type": mtype,
                     "is_available": is_avail,
                 }
             )
-        # If yt-dlp returned all None/unavailable entries (common on Instagram photo carousels),
-        # fall back to gallery-dl / webpage extractor instead of showing fake unavailable rows!
         if avail_count == 0:
+            if captured_errors:
+                raise RuntimeError(captured_errors[-1])
             return None
 
-        col_type = "audio_playlist" if all(i["media_type"] == "audio" for i in items if i["is_available"]) else "playlist"
+        avail_types = {i["media_type"] for i in items if i["is_available"]}
+        if avail_types <= {"image", "gif"}:
+            col_type = "gallery"
+        elif avail_types == {"audio"}:
+            col_type = "audio_playlist"
+        elif avail_types & {"image", "gif"} and avail_types & {"video", "audio"}:
+            col_type = "mixed_carousel"
+        else:
+            col_type = "playlist"
+
         return {
             "is_collection": True,
             "extractor": "yt_dlp",
             "platform": platform,
             "content_type": col_type,
             "title": str(info.get("title") or f"{platform} Playlist"),
-            "thumbnail_url": _pick_thumbnail(info),
+            "thumbnail_url": _pick_thumbnail(info) or next((i["thumbnail_url"] for i in items if i.get("thumbnail_url")), None),
             "items": items,
         }
 
     if not info.get("formats") and not info.get("url"):
+        if _pick_thumbnail(info) and _supports_photo_fallback(url, platform):
+            return _normalize_ytdlp_media(url, info, platform)
         return None
     return _normalize_ytdlp_media(url, info, platform)
 
 
-def _try_gallery_dl(url, proxy_url="", timeout=20.0):
+def _try_gallery_dl(url, proxy_url="", timeout=20.0, cookies_path=""):
     from gallery_dl import config as gdl_config, exception as gdl_exception, extractor as gdl_extractor
     from gallery_dl.job import DataJob
 
@@ -504,6 +629,8 @@ def _try_gallery_dl(url, proxy_url="", timeout=20.0):
     gdl_config.set(("extractor",), "timeout", float(timeout))
     if proxy_url:
         gdl_config.set(("extractor",), "proxy", proxy_url)
+    if cookies_path and os.path.isfile(cookies_path):
+        gdl_config.set(("extractor",), "cookies", cookies_path)
 
     class _CapJob(DataJob):
         def handle_url(self, item_url, kwdict):
@@ -713,7 +840,9 @@ def _try_webpage_html(url, timeout=20.0):
         if "instagram.com" in domain:
             return {
                 "restricted_error": (
-                    "Instagram restricted anonymous access to this post or requires login."
+                    "Instagram restricted anonymous access or rate-limited this request. "
+                    "Try again later, or import your browser cookies.txt in Settings -> Advanced "
+                    "for login-protected posts."
                 )
             }
         return None
@@ -760,19 +889,23 @@ def _try_webpage_html(url, timeout=20.0):
     }
 
 
-def analyze_url_json(url: str, proxy_url: str = "", timeout: float = 20.0) -> str:
+def analyze_url_json(
+    url: str, proxy_url: str = "", timeout: float = 20.0, cookies_path: str = ""
+) -> str:
     """Analyze URL with smart routing across yt-dlp, gallery-dl, and universal HTML fallback."""
     try:
         res = None
         last_err = None
-        prefer_gallery = bool(_IMAGE_CAROUSEL_RE.search(url))
+        is_instagram = "instagram.com" in urlparse(url).netloc.lower()
+        has_cookies = bool(cookies_path and os.path.isfile(cookies_path))
+        prefer_gallery = bool(_IMAGE_CAROUSEL_RE.search(url)) and (not is_instagram or has_cookies)
 
         steps = (
             (_try_gallery_dl, _try_ytdlp) if prefer_gallery else (_try_ytdlp, _try_gallery_dl)
         )
         for fn in steps:
             try:
-                res = fn(url, proxy_url=proxy_url, timeout=timeout)
+                res = fn(url, proxy_url=proxy_url, timeout=timeout, cookies_path=cookies_path)
                 if res is not None:
                     return json.dumps({"ok": True, "data": res})
             except Exception as exc:
@@ -780,7 +913,13 @@ def analyze_url_json(url: str, proxy_url: str = "", timeout: float = 20.0) -> st
 
         # Universal yt-dlp generic fallback (arbitrary HTML5 video/audio websites)
         try:
-            res = _try_ytdlp(url, proxy_url=proxy_url, timeout=timeout, allow_generic=True)
+            res = _try_ytdlp(
+                url,
+                proxy_url=proxy_url,
+                timeout=timeout,
+                allow_generic=True,
+                cookies_path=cookies_path,
+            )
             if res is not None:
                 return json.dumps({"ok": True, "data": res})
         except Exception as exc:

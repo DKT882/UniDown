@@ -205,6 +205,21 @@ class SettingsScreen(QWidget):
         self.proxy_edit = QLineEdit()
         self.proxy_edit.setPlaceholderText("Optional: http://127.0.0.1:8080 or socks5://...")
 
+        cookies_row = QHBoxLayout()
+        self.cookies_edit = QLineEdit()
+        self.cookies_edit.setPlaceholderText(
+            "Optional Netscape cookies.txt (for authorized/rate-limited sites)"
+        )
+        cookies_browse = QPushButton("Browse...")
+        cookies_browse.setProperty("class", "SecondaryButton")
+        cookies_browse.clicked.connect(self._browse_cookies)
+        cookies_clear = QPushButton("Clear")
+        cookies_clear.setProperty("class", "SecondaryButton")
+        cookies_clear.clicked.connect(lambda: self.cookies_edit.setText(""))
+        cookies_row.addWidget(self.cookies_edit, 1)
+        cookies_row.addWidget(cookies_browse)
+        cookies_row.addWidget(cookies_clear)
+
         temp_row = QHBoxLayout()
         self.temp_dir_edit = QLineEdit()
         temp_browse = QPushButton("Browse...")
@@ -234,6 +249,7 @@ class SettingsScreen(QWidget):
 
         form.addRow("FFmpeg executable:", ff_row)
         form.addRow("Proxy URL:", self.proxy_edit)
+        form.addRow("Cookies file (cookies.txt):", cookies_row)
         form.addRow("Temporary folder:", temp_row)
         form.addRow("Log level:", self.log_level_combo)
         form.addRow("Maintenance:", actions_row)
@@ -277,6 +293,7 @@ class SettingsScreen(QWidget):
 
         self.ffmpeg_edit.setText(s.ffmpeg_path)
         self.proxy_edit.setText(s.proxy_url)
+        self.cookies_edit.setText(s.cookies_file)
         self.temp_dir_edit.setText(s.temp_dir)
         self.log_level_combo.setCurrentIndex(
             max(0, self.log_level_combo.findData(s.log_level))
@@ -318,6 +335,16 @@ class SettingsScreen(QWidget):
             self.ffmpeg_edit.setText(chosen)
             self.refresh_diagnostics()
 
+    def _browse_cookies(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Netscape cookies.txt File",
+            self.cookies_edit.text(),
+            "Text / Cookies Files (*.txt);;All Files (*)",
+        )
+        if chosen:
+            self.cookies_edit.setText(chosen)
+
     def _clear_cache(self) -> None:
         removed = self._controller.clear_unused_cache()
         self.status_label.setText(f"Cleared {removed} unused temporary folder(s).")
@@ -356,6 +383,7 @@ class SettingsScreen(QWidget):
                 quality_fallback=self.fallback_combo.currentData(),
                 ffmpeg_path=self.ffmpeg_edit.text().strip(),
                 proxy_url=self.proxy_edit.text().strip(),
+                cookies_file=self.cookies_edit.text().strip(),
                 temp_dir=self.temp_dir_edit.text(),
                 log_level=self.log_level_combo.currentData(),
             )

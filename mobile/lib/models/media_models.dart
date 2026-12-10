@@ -108,6 +108,8 @@ class MobilePlaylistItem {
   final String mediaType; // video | audio | image | gif | document | archive | other
   final bool isAvailable;
   final String? unavailableReason;
+  final List<MobileFormatOption> formats;
+  final Map<String, String> httpHeaders;
   bool selected;
   String? overrideCategory; // null = inherit global
   String? overrideQuality; // null = inherit global
@@ -122,6 +124,8 @@ class MobilePlaylistItem {
     this.mediaType = 'video',
     this.isAvailable = true,
     this.unavailableReason,
+    this.formats = const [],
+    this.httpHeaders = const {},
     this.selected = true,
     this.overrideCategory,
     this.overrideQuality,
@@ -129,6 +133,7 @@ class MobilePlaylistItem {
 
   factory MobilePlaylistItem.fromJson(Map<String, dynamic> json) {
     final avail = json['is_available'] != false;
+    final rawFmts = (json['formats'] as List?) ?? const [];
     return MobilePlaylistItem(
       index: json['index'] is num ? (json['index'] as num).toInt() : 1,
       url: (json['url'] ?? '').toString(),
@@ -141,6 +146,11 @@ class MobilePlaylistItem {
       mediaType: (json['media_type'] ?? 'video').toString(),
       isAvailable: avail,
       unavailableReason: json['unavailable_reason']?.toString(),
+      formats: rawFmts
+          .whereType<Map<String, dynamic>>()
+          .map(MobileFormatOption.fromJson)
+          .toList(),
+      httpHeaders: MobileFormatOption._parseHeaders(json['http_headers']),
       selected: avail,
     );
   }
@@ -210,6 +220,8 @@ class MobileSettings {
 
   // Advanced
   String proxyUrl;
+  String cookiesFilePath;
+  String cookiesLabel;
 
   MobileSettings({
     this.themeMode = ThemeMode.system,
@@ -233,6 +245,8 @@ class MobileSettings {
     this.autoResumeOnStartup = true,
     this.qualityFallback = 'closest_lower',
     this.proxyUrl = '',
+    this.cookiesFilePath = '',
+    this.cookiesLabel = '',
   });
 
   String get displayDownloadLocation => customDownloadTreeUri.isNotEmpty
@@ -261,6 +275,8 @@ class MobileSettings {
         'autoResumeOnStartup': autoResumeOnStartup,
         'qualityFallback': qualityFallback,
         'proxyUrl': proxyUrl,
+        'cookiesFilePath': cookiesFilePath,
+        'cookiesLabel': cookiesLabel,
       };
 
   factory MobileSettings.fromJson(Map<String, dynamic> j) {
@@ -294,6 +310,8 @@ class MobileSettings {
       autoResumeOnStartup: j['autoResumeOnStartup'] != false,
       qualityFallback: (j['qualityFallback'] ?? 'closest_lower').toString(),
       proxyUrl: (j['proxyUrl'] ?? '').toString(),
+      cookiesFilePath: (j['cookiesFilePath'] ?? '').toString(),
+      cookiesLabel: (j['cookiesLabel'] ?? '').toString(),
     );
   }
 }

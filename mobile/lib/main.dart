@@ -369,6 +369,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         await widget.engine.enqueue(
           sourceUrl: item.url,
           downloadUrl: item.url,
+          httpHeaders: item.httpHeaders,
           filename: name,
           contentType: item.mediaType,
           platform: res.platform,
@@ -393,6 +394,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             await widget.engine.enqueue(
               sourceUrl: item.url,
               downloadUrl: item.url,
+              httpHeaders: item.httpHeaders,
               filename: name,
               contentType: item.mediaType,
               platform: res.platform,
@@ -402,12 +404,30 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             );
             continue;
           }
-          final itemRes = await widget.engine.analyzeUrl(item.url);
+          final List<MobileFormatOption> availableFormats;
+          final String itemTitle;
+          final String itemContentType;
+          final String itemPlatform;
+          final String? itemThumb;
+          if (item.formats.isNotEmpty) {
+            availableFormats = item.formats;
+            itemTitle = item.title;
+            itemContentType = item.mediaType;
+            itemPlatform = res.platform;
+            itemThumb = item.thumbnailUrl;
+          } else {
+            final itemRes = await widget.engine.analyzeUrl(item.url);
+            availableFormats = itemRes.formats;
+            itemTitle = itemRes.title;
+            itemContentType = itemRes.contentType;
+            itemPlatform = itemRes.platform;
+            itemThumb = itemRes.thumbnailUrl;
+          }
           final cat = item.overrideCategory ?? _playlistGlobalCat;
           final effectiveCat = cat == 'auto' ? 'video_audio' : cat;
           final qual = item.overrideQuality ?? _playlistGlobalQual;
-          var list = _formatsForCategory(itemRes.formats, effectiveCat);
-          if (list.isEmpty) list = itemRes.formats;
+          var list = _formatsForCategory(availableFormats, effectiveCat);
+          if (list.isEmpty) list = availableFormats;
           MobileFormatOption? chosen;
           if (qual != 'best') {
             final targetH = int.tryParse(qual.replaceAll('p', ''));
@@ -423,7 +443,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           }
           chosen ??= list.isNotEmpty ? list.first : null;
           if (chosen != null) {
-            final name = '${MobileDownloadEngine.sanitizeFilename(itemRes.title)}.${chosen.ext}';
+            final name = '${MobileDownloadEngine.sanitizeFilename(itemTitle)}.${chosen.ext}';
             await widget.engine.enqueue(
               sourceUrl: item.url,
               downloadUrl: chosen.mediaUrl,
@@ -432,9 +452,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               httpHeaders: chosen.httpHeaders,
               audioHttpHeaders: chosen.audioHttpHeaders,
               filename: name,
-              contentType: chosen.category == 'audio' ? 'audio' : itemRes.contentType,
-              platform: itemRes.platform,
-              thumbnailUrl: itemRes.thumbnailUrl,
+              contentType: chosen.category == 'audio' ? 'audio' : itemContentType,
+              platform: itemPlatform,
+              thumbnailUrl: itemThumb,
               playlistTitle: res.title,
               customTreeUri: _overrideTreeUri,
               totalBytes: chosen.filesizeBytes,
@@ -1508,6 +1528,42 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                     },
                   ),
                 ),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  title: const Text('Cookies file (cookies.txt)'),
+                  subtitle: Text(
+                    s.cookiesFilePath.isNotEmpty
+                        ? 'Loaded: ${s.cookiesLabel.isNotEmpty ? s.cookiesLabel : "cookies.txt"}'
+                        : 'Optional Netscape cookies for login-protected or rate-limited posts',
+                  ),
+                  trailing: Wrap(
+                    spacing: 4,
+                    children: [
+                      OutlinedButton(
+                        onPressed: () async {
+                          final picked = await AndroidBridge.pickCookiesFile();
+                          if (picked != null) {
+                            s.cookiesFilePath = picked.path;
+                            s.cookiesLabel = picked.label;
+                            await widget.engine.saveSettings(s);
+                          }
+                        },
+                        child: const Text('Import'),
+                      ),
+                      if (s.cookiesFilePath.isNotEmpty)
+                        IconButton(
+                          icon: const Icon(Icons.clear),
+                          tooltip: 'Remove cookies',
+                          onPressed: () async {
+                            await AndroidBridge.clearCookiesFile();
+                            s.cookiesFilePath = '';
+                            s.cookiesLabel = '';
+                            await widget.engine.saveSettings(s);
+                          },
+                        ),
+                    ],
+                  ),
+                ),
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -1546,7 +1602,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   ),
                   child: Text(
                     [
-                      'App Version: 1.0.04',
+                      'App Version: 1.0.05',
                       'Android: ${_diagnostics['android_release'] ?? 'Android'} (SDK ${_diagnostics['android_sdk'] ?? '?'})',
                       'CPU ABI: ${_diagnostics['abi'] ?? 'arm64-v8a'}',
                       'Python: ${_diagnostics['python'] ?? '3.12'}',

@@ -8,7 +8,7 @@ import yt_dlp
 from yt_dlp.utils import DownloadError
 
 from universal_downloader.core.config import ConfigManager
-from universal_downloader.core.constants import ALLOWED_CHUNK_COUNTS
+from universal_downloader.core.constants import ALLOWED_CHUNK_COUNTS, ContentType
 from universal_downloader.core.exceptions import (
     ContentUnavailableError,
     DownloadCancelledError,
@@ -44,7 +44,17 @@ class MediaDownloader(BaseDownloader):
         cancel_event: asyncio.Event,
         pause_event: asyncio.Event,
     ) -> DownloadResult:
-        if task.extractor == "gallery_dl" and task.resolved_media_url:
+        if task.resolved_media_url and (
+            task.extractor == "gallery_dl"
+            or task.content_type
+            in {
+                ContentType.SINGLE_IMAGE,
+                ContentType.GIF,
+                ContentType.DOCUMENT,
+                ContentType.ARCHIVE,
+                ContentType.DIRECT_FILE,
+            }
+        ):
             return await self._http_downloader.download(
                 task, progress_cb, cancel_event, pause_event
             )
@@ -146,6 +156,12 @@ class MediaDownloader(BaseDownloader):
                 ydl_opts["merge_output_format"] = task.options.output_format.lower()
         if settings.proxy_url:
             ydl_opts["proxy"] = settings.proxy_url
+        if settings.cookies_file and Path(settings.cookies_file).is_file():
+            ydl_opts["cookiefile"] = settings.cookies_file
+        if task.playlist_index is not None and "instagram.com/" in task.url.lower():
+            ydl_opts["noplaylist"] = False
+            ydl_opts["playlist_items"] = str(task.playlist_index)
+            ydl_opts["ignore_no_formats_error"] = True
         if settings.speed_limit_kbps > 0:
             ydl_opts["ratelimit"] = settings.speed_limit_kbps * 1024
 

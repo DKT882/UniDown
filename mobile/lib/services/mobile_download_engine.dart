@@ -225,6 +225,7 @@ class MobileDownloadEngine {
         url,
         proxyUrl: settings.proxyUrl.trim(),
         timeout: settings.connectionTimeoutSeconds.toDouble(),
+        cookiesPath: settings.cookiesFilePath.trim(),
       );
       if (pyResult['redirect_direct_url'] is String &&
           (pyResult['redirect_direct_url'] as String).isNotEmpty) {

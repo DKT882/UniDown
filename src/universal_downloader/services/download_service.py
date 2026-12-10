@@ -54,12 +54,15 @@ class DownloadService:
         task_temp_dir.mkdir(parents=True, exist_ok=True)
 
         resolved_direct = media.direct_url
-        if not resolved_direct and options.source_format_id and media.formats:
-            matched = next(
-                (f for f in media.formats if f.format_id == options.source_format_id), None
-            )
-            if matched:
-                resolved_direct = matched.media_url
+        if not resolved_direct and media.formats:
+            if options.source_format_id:
+                matched = next(
+                    (f for f in media.formats if f.format_id == options.source_format_id), None
+                )
+                if matched:
+                    resolved_direct = matched.media_url
+            elif media.content_type in {ContentType.SINGLE_IMAGE, ContentType.GIF}:
+                resolved_direct = media.formats[0].media_url
 
         quality_label = (
             options.target_resolution

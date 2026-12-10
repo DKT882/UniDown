@@ -81,6 +81,7 @@ class AnalysisService:
                 cancel_event=cancel_event,
                 proxy_url=settings.proxy_url,
                 timeout=settings.connection_timeout,
+                cookies_file=settings.cookies_file,
             )
         except asyncio.CancelledError as exc:
             raise AnalysisCancelledError("URL analysis was cancelled.") from exc

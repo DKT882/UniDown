@@ -40,12 +40,14 @@ class MainActivity : FlutterActivity() {
         private const val EVENT_CHANNEL = "com.universaldownloader/shared_urls"
         private const val NOTIF_CHANNEL_ID = "unidown_downloads"
         private const val PICK_FOLDER_REQUEST = 4091
+        private const val PICK_COOKIES_REQUEST = 4092
         private val URL_PATTERN = Pattern.compile("https?://[^\\s<>\"'()]+", Pattern.CASE_INSENSITIVE)
     }
 
     private var initialSharedUrl: String? = null
     private var shareEventSink: EventChannel.EventSink? = null
     private var pendingFolderResult: MethodChannel.Result? = null
+    private var pendingCookiesResult: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newCachedThreadPool()
 
@@ -106,11 +108,12 @@ class MainActivity : FlutterActivity() {
                         val url = call.argument<String>("url") ?: ""
                         val proxyUrl = call.argument<String>("proxyUrl") ?: ""
                         val timeout = call.argument<Double>("timeout") ?: 20.0
+                        val cookiesPath = call.argument<String>("cookiesPath") ?: ""
                         executor.execute {
                             try {
                                 val py = Python.getInstance()
                                 val mod = py.getModule("android_extractor")
-                                val jsonStr = mod.callAttr("analyze_url_json", url, proxyUrl, timeout).toString()
+                                val jsonStr = mod.callAttr("analyze_url_json", url, proxyUrl, timeout, cookiesPath).toString()
                                 mainHandler.post { result.success(jsonStr) }
                             } catch (e: Exception) {
                                 mainHandler.post {
@@ -195,6 +198,30 @@ class MainActivity : FlutterActivity() {
                         startActivityForResult(intent, PICK_FOLDER_REQUEST)
                     }
 
+                    "pickCookiesFile" -> {
+                        if (pendingCookiesResult != null) {
+                            result.error("BUSY", "File picker already open", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingCookiesResult = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "*/*"))
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, PICK_COOKIES_REQUEST)
+                    }
+
+                    "clearCookiesFile" -> {
+                        try {
+                            val target = File(applicationContext.filesDir, "cookies.txt")
+                            if (target.exists()) target.delete()
+                        } catch (_: Exception) {
+                        }
+                        result.success(true)
+                    }
+
                     "openFile" -> {
                         val uriOrPath = call.argument<String>("target") ?: ""
                         val filename = call.argument<String>("filename") ?: ""
@@ -232,6 +259,30 @@ class MainActivity : FlutterActivity() {
                 val doc = DocumentFile.fromTreeUri(this, treeUri)
                 val label = doc?.name ?: treeUri.lastPathSegment ?: "Selected Folder"
                 cb?.success(mapOf("uri" to treeUri.toString(), "label" to label))
+            } else {
+                cb?.success(null)
+            }
+        } else if (requestCode == PICK_COOKIES_REQUEST) {
+            val cb = pendingCookiesResult
+            pendingCookiesResult = null
+            if (resultCode == Activity.RESULT_OK && data?.data != null) {
+                val uri = data.data!!
+                executor.execute {
+                    try {
+                        val destFile = File(applicationContext.filesDir, "cookies.txt")
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            destFile.outputStream().use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+                        val label = DocumentFile.fromSingleUri(this, uri)?.name ?: "cookies.txt"
+                        mainHandler.post {
+                            cb?.success(mapOf("path" to destFile.absolutePath, "label" to label))
+                        }
+                    } catch (e: Exception) {
+                        mainHandler.post { cb?.error("COOKIES_ERROR", e.message, null) }
+                    }
+                }
             } else {
                 cb?.success(null)
             }
