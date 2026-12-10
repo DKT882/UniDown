@@ -1,14 +1,34 @@
-"""Embedded Python extractor for Android (Chaquopy) using yt-dlp and gallery-dl."""
+"""Embedded Python extractor for Android (Chaquopy) using yt-dlp, gallery-dl, and HTML fallback."""
 
+from html.parser import HTMLParser
 import json
 import os
+from pathlib import Path
+import re
+import ssl
 import sys
-from urllib.parse import urlparse
+from urllib.error import HTTPError, URLError
+from urllib.parse import unquote, urljoin, urlparse
+from urllib.request import Request, urlopen
 
 import certifi
 
 os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
+
+_IMAGE_CAROUSEL_RE = re.compile(
+    r"(?:instagram\.com/(?:p|stories)/|pinterest\.[a-z.]+/pin/|reddit\.com/.+/gallery/|imgur\.com/|pixiv\.net/|deviantart\.com/|artstation\.com/)",
+    re.IGNORECASE,
+)
+_VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".avi", ".m4v"}
+_AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus"}
+_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
+_DOC_EXTS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".csv", ".epub"}
+_ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"}
+_BIN_EXTS = {".apk", ".exe", ".msi", ".dmg", ".iso"}
+_ALL_DOWNLOADABLE_EXTS = (
+    _VIDEO_EXTS | _AUDIO_EXTS | _DOC_EXTS | _ARCHIVE_EXTS | _BIN_EXTS
+)
 
 
 def _safe_int(val):
@@ -40,6 +60,23 @@ def _clean_headers(raw_headers):
     if not isinstance(raw_headers, dict):
         return {}
     return {str(k): str(v) for k, v in raw_headers.items() if v is not None}
+
+
+def _classify_ext(ext):
+    dot_ext = f".{ext.lstrip('.').lower()}"
+    if dot_ext in _VIDEO_EXTS:
+        return "video"
+    if dot_ext in _AUDIO_EXTS:
+        return "audio"
+    if dot_ext == ".gif":
+        return "gif"
+    if dot_ext in _IMAGE_EXTS:
+        return "image"
+    if dot_ext in _DOC_EXTS:
+        return "document"
+    if dot_ext in _ARCHIVE_EXTS:
+        return "archive"
+    return "other"
 
 
 def _extract_subtitles(info):
@@ -113,6 +150,20 @@ def _build_format_entry(
 
 def _normalize_ytdlp_media(url, info, platform):
     raw_formats = list(info.get("formats") or [])
+    if not raw_formats and info.get("url"):
+        raw_formats = [
+            {
+                "format_id": info.get("format_id") or "default",
+                "ext": info.get("ext") or "mp4",
+                "url": info["url"],
+                "vcodec": info.get("vcodec") or "h264",
+                "acodec": info.get("acodec") or "aac",
+                "height": info.get("height"),
+                "fps": info.get("fps"),
+                "http_headers": info.get("http_headers"),
+            }
+        ]
+
     combined_streams = []
     video_only_streams = []
     audio_only_streams = []
@@ -127,7 +178,7 @@ def _normalize_ytdlp_media(url, info, platform):
         protocol = str(fmt.get("protocol") or "").lower()
         if not media_url or (not has_video and not has_audio):
             continue
-        if ext == "mhtml" or ("m3u8" in protocol or "dash" in protocol) and not media_url.startswith("http"):
+        if ext == "mhtml" or (("m3u8" in protocol or "dash" in protocol) and not media_url.startswith("http")):
             continue
 
         height = _safe_int(fmt.get("height"))
@@ -359,16 +410,17 @@ def _normalize_ytdlp_media(url, info, platform):
     }
 
 
-def _try_ytdlp(url, proxy_url="", timeout=20.0):
+def _try_ytdlp(url, proxy_url="", timeout=20.0, *, allow_generic=False):
     import yt_dlp
 
-    has_specific = False
-    for ie in yt_dlp.extractor.gen_extractors():
-        if getattr(ie, "IE_NAME", "") != "generic" and ie.suitable(url):
-            has_specific = True
-            break
-    if not has_specific:
-        return None
+    if not allow_generic:
+        has_specific = False
+        for ie in yt_dlp.extractor.gen_extractors():
+            if getattr(ie, "IE_NAME", "") != "generic" and ie.suitable(url):
+                has_specific = True
+                break
+        if not has_specific:
+            return None
 
     opts = {
         "quiet": True,
@@ -389,6 +441,7 @@ def _try_ytdlp(url, proxy_url="", timeout=20.0):
     platform = str(info.get("extractor_key") or info.get("extractor") or urlparse(url).netloc)
     if info.get("_type") == "playlist" or info.get("entries") is not None:
         items = []
+        avail_count = 0
         for idx, entry in enumerate(list(info.get("entries") or []), start=1):
             if entry is None:
                 items.append(
@@ -396,12 +449,19 @@ def _try_ytdlp(url, proxy_url="", timeout=20.0):
                         "index": idx,
                         "url": "",
                         "title": f"Unavailable item #{idx}",
+                        "media_type": "video",
                         "is_available": False,
                         "unavailable_reason": "Private or deleted",
                     }
                 )
                 continue
             eurl = str(entry.get("webpage_url") or entry.get("url") or "")
+            is_avail = bool(eurl)
+            if is_avail:
+                avail_count += 1
+            vcodec = entry.get("vcodec")
+            acodec = entry.get("acodec")
+            mtype = "audio" if (acodec and acodec != "none" and (not vcodec or vcodec == "none")) else "video"
             items.append(
                 {
                     "index": idx,
@@ -409,19 +469,28 @@ def _try_ytdlp(url, proxy_url="", timeout=20.0):
                     "title": str(entry.get("title") or f"Item #{idx}"),
                     "duration_seconds": _safe_float(entry.get("duration")),
                     "thumbnail_url": _pick_thumbnail(entry),
-                    "is_available": bool(eurl),
+                    "media_type": mtype,
+                    "is_available": is_avail,
                 }
             )
+        # If yt-dlp returned all None/unavailable entries (common on Instagram photo carousels),
+        # fall back to gallery-dl / webpage extractor instead of showing fake unavailable rows!
+        if avail_count == 0:
+            return None
+
+        col_type = "audio_playlist" if all(i["media_type"] == "audio" for i in items if i["is_available"]) else "playlist"
         return {
             "is_collection": True,
             "extractor": "yt_dlp",
             "platform": platform,
-            "content_type": "playlist",
+            "content_type": col_type,
             "title": str(info.get("title") or f"{platform} Playlist"),
             "thumbnail_url": _pick_thumbnail(info),
             "items": items,
         }
 
+    if not info.get("formats") and not info.get("url"):
+        return None
     return _normalize_ytdlp_media(url, info, platform)
 
 
@@ -450,70 +519,296 @@ def _try_gallery_dl(url, proxy_url="", timeout=20.0):
     first_meta = job.data_meta[0] if job.data_meta else {}
     platform = str(first_meta.get("category") or urlparse(url).netloc)
     if len(job.data_urls) == 1:
-        img_url = job.data_urls[0]
-        ext = str(first_meta.get("extension") or "jpg").lstrip(".").lower()
+        item_url = job.data_urls[0]
+        ext = str(first_meta.get("extension") or Path(urlparse(item_url).path).suffix.lstrip(".") or "jpg").lower()
+        mtype = _classify_ext(ext)
         return {
             "is_collection": False,
             "extractor": "gallery_dl",
             "platform": platform,
-            "content_type": "gif" if ext == "gif" else "image",
-            "title": str(first_meta.get("title") or first_meta.get("filename") or "Image"),
-            "thumbnail_url": img_url,
+            "content_type": mtype,
+            "title": str(first_meta.get("title") or first_meta.get("filename") or f"{platform} media"),
+            "thumbnail_url": first_meta.get("thumbnail") or (None if mtype == "video" else item_url),
             "formats": [
                 _build_format_entry(
                     format_id="original",
                     ext=ext,
                     quality_label=f"Original ({ext.upper()})",
-                    category="original",
-                    media_url=img_url,
+                    category="video_audio" if mtype == "video" else "original",
+                    has_video=(mtype == "video"),
+                    has_audio=(mtype == "video"),
+                    media_url=item_url,
                 )
             ],
         }
 
     items = []
-    for idx, img_url in enumerate(job.data_urls, start=1):
+    has_video = False
+    has_image = False
+    for idx, item_url in enumerate(job.data_urls, start=1):
         meta = job.data_meta[idx - 1] if idx - 1 < len(job.data_meta) else {}
-        ext = str(meta.get("extension") or "jpg").lstrip(".").lower()
+        ext = str(meta.get("extension") or Path(urlparse(item_url).path).suffix.lstrip(".") or "jpg").lower()
+        mtype = _classify_ext(ext)
+        if mtype == "video":
+            has_video = True
+        else:
+            has_image = True
         items.append(
             {
                 "index": idx,
-                "url": img_url,
-                "title": str(meta.get("title") or meta.get("filename") or f"Image {idx}"),
-                "thumbnail_url": img_url,
+                "url": item_url,
+                "title": str(meta.get("title") or meta.get("filename") or f"Slide {idx}"),
+                "thumbnail_url": meta.get("thumbnail") or (None if mtype == "video" else item_url),
                 "ext": ext,
+                "media_type": mtype,
                 "is_available": True,
             }
         )
+    col_type = "mixed_carousel" if (has_video and has_image) else ("playlist" if has_video else "gallery")
     return {
         "is_collection": True,
         "extractor": "gallery_dl",
         "platform": platform,
-        "content_type": "gallery",
-        "title": str(first_meta.get("title") or f"{platform} Gallery ({len(items)} items)"),
+        "content_type": col_type,
+        "title": str(first_meta.get("title") or f"{platform} ({len(items)} items)"),
         "thumbnail_url": job.data_urls[0],
         "items": items,
     }
 
 
+class _HtmlLinkParser(HTMLParser):
+    def __init__(self, base_url):
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self.in_title = False
+        self.title_parts = []
+        self.og_title = None
+        self.pdfs = []
+        self.media = []
+        self.files = []
+        self.images = []
+        self._a_href = None
+        self._a_text = []
+
+    def handle_starttag(self, tag, attrs):
+        am = {k.lower(): (v or "").strip() for k, v in attrs}
+        t = tag.lower()
+        if t == "title":
+            self.in_title = True
+        elif t == "meta":
+            key = (am.get("property") or am.get("name") or "").lower()
+            val = am.get("content") or ""
+            if key == "og:title" and val:
+                self.og_title = val
+            elif key == "citation_pdf_url" and val:
+                self.pdfs.append((urljoin(self.base_url, val), "PDF Document"))
+            elif key in {"og:video", "og:video:url", "og:video:secure_url"} and val:
+                self.media.append((urljoin(self.base_url, val), "Video"))
+            elif key in {"og:audio", "og:audio:url", "og:audio:secure_url"} and val:
+                self.media.append((urljoin(self.base_url, val), "Audio"))
+            elif key in {"og:image", "og:image:secure_url"} and val:
+                self.images.append((urljoin(self.base_url, val), "Image"))
+        elif t == "link":
+            href = am.get("href") or ""
+            if href and ("pdf" in am.get("type", "").lower() or href.lower().endswith(".pdf")):
+                self.pdfs.append((urljoin(self.base_url, href), "PDF Document"))
+        elif t in {"source", "video", "audio"}:
+            src = am.get("src") or am.get("data-src") or ""
+            if src:
+                self.media.append((urljoin(self.base_url, src), f"{t.title()} Stream"))
+        elif t in {"iframe", "embed", "object"}:
+            src = am.get("src") or am.get("data") or ""
+            if src and src.lower().split("?")[0].endswith(".pdf"):
+                self.pdfs.append((urljoin(self.base_url, src), "Embedded PDF"))
+        elif t == "a":
+            href = am.get("href") or ""
+            if href:
+                self._a_href = urljoin(self.base_url, href)
+                self._a_text = []
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t == "title":
+            self.in_title = False
+        elif t == "a" and self._a_href:
+            href = self._a_href
+            label = " ".join(self._a_text).strip()
+            self._a_href = None
+            self._a_text = []
+            if href.startswith(("http://", "https://")):
+                ext = Path(unquote(urlparse(href).path)).suffix.lower()
+                if ext == ".pdf":
+                    self.pdfs.append((href, label or Path(urlparse(href).path).name))
+                elif ext in _ALL_DOWNLOADABLE_EXTS:
+                    self.files.append((href, label or Path(urlparse(href).path).name))
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title_parts.append(data)
+        elif self._a_href is not None:
+            self._a_text.append(data)
+
+
+def _try_webpage_html(url, timeout=20.0):
+    ctx = ssl.create_default_context(cafile=certifi.where())
+    req = Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            ),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+    )
+    domain = urlparse(url).netloc.lower()
+    try:
+        with urlopen(req, timeout=float(timeout), context=ctx) as resp:
+            ctype_hdr = (resp.headers.get("Content-Type") or "").lower()
+            if "html" not in ctype_hdr:
+                return {"redirect_direct_url": resp.geturl()}
+            raw = resp.read(2 * 1024 * 1024)
+            html = raw.decode("utf-8", errors="replace")
+            final_url = resp.geturl()
+            domain = urlparse(final_url).netloc.lower()
+    except HTTPError as exc:
+        if exc.code in (401, 403):
+            if "scribd.com" in domain:
+                return {
+                    "restricted_error": (
+                        "Scribd restricts full PDF downloads for this document to authorized or "
+                        "subscribed accounts. Publicly accessible documents or direct PDF links "
+                        "can be downloaded directly."
+                    )
+                }
+            return {"restricted_error": f"Access denied by server (HTTP {exc.code})."}
+        return None
+    except URLError:
+        return None
+
+    parser = _HtmlLinkParser(final_url)
+    parser.feed(html)
+    title = parser.og_title or "".join(parser.title_parts).strip() or domain
+
+    ordered = []
+    seen = set()
+    for u, lbl in parser.pdfs + parser.media + parser.files:
+        if u.startswith(("http://", "https://")) and u not in seen:
+            seen.add(u)
+            ordered.append((u, lbl))
+    if not ordered:
+        for u, lbl in parser.images:
+            if u.startswith(("http://", "https://")) and u not in seen:
+                seen.add(u)
+                ordered.append((u, lbl))
+
+    if not ordered:
+        if "scribd.com" in domain:
+            return {
+                "restricted_error": (
+                    "Scribd does not expose a direct public PDF download for this page "
+                    "(requires an authorized Scribd account/subscription)."
+                )
+            }
+        if "instagram.com" in domain:
+            return {
+                "restricted_error": (
+                    "Instagram restricted anonymous access to this post or requires login."
+                )
+            }
+        return None
+
+    if len(ordered) == 1:
+        return {"redirect_direct_url": ordered[0][0]}
+
+    items = []
+    types_seen = set()
+    for idx, (u, lbl) in enumerate(ordered[:100], start=1):
+        ext = Path(unquote(urlparse(u).path)).suffix.lstrip(".").lower() or "bin"
+        mtype = _classify_ext(ext)
+        types_seen.add(mtype)
+        items.append(
+            {
+                "index": idx,
+                "url": u,
+                "title": lbl or Path(urlparse(u).path).name or f"Item {idx}",
+                "ext": ext,
+                "media_type": mtype,
+                "thumbnail_url": u if mtype in {"image", "gif"} else None,
+                "is_available": True,
+            }
+        )
+    if types_seen <= {"image", "gif"}:
+        col_type = "gallery"
+    elif types_seen <= {"document", "archive", "other"}:
+        col_type = "files"
+    elif types_seen == {"audio"}:
+        col_type = "audio_playlist"
+    else:
+        col_type = "mixed_carousel"
+
+    return {
+        "data": {
+            "is_collection": True,
+            "extractor": "webpage",
+            "platform": domain,
+            "content_type": col_type,
+            "title": title,
+            "thumbnail_url": next((i["thumbnail_url"] for i in items if i["thumbnail_url"]), None),
+            "items": items,
+        }
+    }
+
+
 def analyze_url_json(url: str, proxy_url: str = "", timeout: float = 20.0) -> str:
-    """Analyze URL with yt-dlp / gallery-dl and return JSON payload."""
+    """Analyze URL with smart routing across yt-dlp, gallery-dl, and universal HTML fallback."""
     try:
         res = None
         last_err = None
-        try:
-            res = _try_ytdlp(url, proxy_url=proxy_url, timeout=timeout)
-        except Exception as exc:
-            last_err = str(exc)
+        prefer_gallery = bool(_IMAGE_CAROUSEL_RE.search(url))
 
-        if res is None:
+        steps = (
+            (_try_gallery_dl, _try_ytdlp) if prefer_gallery else (_try_ytdlp, _try_gallery_dl)
+        )
+        for fn in steps:
             try:
-                res = _try_gallery_dl(url, proxy_url=proxy_url, timeout=timeout)
+                res = fn(url, proxy_url=proxy_url, timeout=timeout)
+                if res is not None:
+                    return json.dumps({"ok": True, "data": res})
             except Exception as exc:
                 last_err = str(exc)
 
-        if res is None:
-            return json.dumps({"ok": False, "fallback_direct": True, "error": last_err or ""})
-        return json.dumps({"ok": True, "data": res})
+        # Universal yt-dlp generic fallback (arbitrary HTML5 video/audio websites)
+        try:
+            res = _try_ytdlp(url, proxy_url=proxy_url, timeout=timeout, allow_generic=True)
+            if res is not None:
+                return json.dumps({"ok": True, "data": res})
+        except Exception as exc:
+            last_err = str(exc)
+
+        # Universal HTML parser fallback (PDFs, documents, archives, OpenGraph media)
+        web = _try_webpage_html(url, timeout=timeout)
+        if isinstance(web, dict):
+            if web.get("redirect_direct_url"):
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "fallback_direct": True,
+                        "redirect_direct_url": web["redirect_direct_url"],
+                    }
+                )
+            if web.get("restricted_error"):
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "fallback_direct": False,
+                        "error": web["restricted_error"],
+                    }
+                )
+            if web.get("data"):
+                return json.dumps({"ok": True, "data": web["data"]})
+
+        return json.dumps({"ok": False, "fallback_direct": True, "error": last_err or ""})
     except Exception as exc:
         return json.dumps({"ok": False, "fallback_direct": True, "error": str(exc)})
 

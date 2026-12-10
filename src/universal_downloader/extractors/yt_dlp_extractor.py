@@ -196,6 +196,11 @@ class YtDlpExtractor(BaseExtractor):
                 )
             )
 
+        if not items or all(not i.is_available for i in items):
+            raise ContentUnavailableError(
+                "No downloadable items were returned by yt-dlp for this collection."
+            )
+
         playlist_thumb = self._pick_thumbnail(info)
         if not playlist_thumb:
             for item in items:

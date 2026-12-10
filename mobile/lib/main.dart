@@ -235,7 +235,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         _analysisResult = res;
         _selectedCategory = defaultCat;
         _selectedFormat = preferredFmt;
-        _playlistGlobalCat = 'video_audio';
+        _playlistGlobalCat = res.contentType == 'audio_playlist'
+            ? 'audio'
+            : (res.contentType == 'mixed_carousel' ? 'auto' : 'video_audio');
         _playlistGlobalQual = widget.engine.settings.defaultVideoQuality;
       });
     } catch (e) {
@@ -353,15 +355,17 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     final selected = res.items.where((i) => i.selected && i.isAvailable && i.url.isNotEmpty).toList();
     if (selected.isEmpty) return;
 
-    if (res.contentType == 'gallery') {
+    if (res.contentType == 'gallery' || res.contentType == 'files') {
       for (final item in selected) {
-        final ext = item.ext ?? 'jpg';
-        final name = '${MobileDownloadEngine.sanitizeFilename(item.title)}.$ext';
+        final ext = item.ext ?? (res.contentType == 'gallery' ? 'jpg' : 'bin');
+        final name = MobileDownloadEngine.sanitizeFilename(item.title).toLowerCase().endsWith('.$ext')
+            ? MobileDownloadEngine.sanitizeFilename(item.title)
+            : '${MobileDownloadEngine.sanitizeFilename(item.title)}.$ext';
         await widget.engine.enqueue(
           sourceUrl: item.url,
           downloadUrl: item.url,
           filename: name,
-          contentType: 'image',
+          contentType: item.mediaType,
           platform: res.platform,
           thumbnailUrl: item.thumbnailUrl,
           playlistTitle: res.title,
@@ -370,10 +374,32 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     } else {
       for (final item in selected) {
         try {
+          if (item.mediaType == 'image' ||
+              item.mediaType == 'gif' ||
+              item.mediaType == 'document' ||
+              item.mediaType == 'archive' ||
+              item.mediaType == 'other') {
+            final ext = item.ext ?? 'jpg';
+            final name =
+                MobileDownloadEngine.sanitizeFilename(item.title).toLowerCase().endsWith('.$ext')
+                    ? MobileDownloadEngine.sanitizeFilename(item.title)
+                    : '${MobileDownloadEngine.sanitizeFilename(item.title)}.$ext';
+            await widget.engine.enqueue(
+              sourceUrl: item.url,
+              downloadUrl: item.url,
+              filename: name,
+              contentType: item.mediaType,
+              platform: res.platform,
+              thumbnailUrl: item.thumbnailUrl,
+              playlistTitle: res.title,
+            );
+            continue;
+          }
           final itemRes = await widget.engine.analyzeUrl(item.url);
           final cat = item.overrideCategory ?? _playlistGlobalCat;
+          final effectiveCat = cat == 'auto' ? 'video_audio' : cat;
           final qual = item.overrideQuality ?? _playlistGlobalQual;
-          var list = _formatsForCategory(itemRes.formats, cat);
+          var list = _formatsForCategory(itemRes.formats, effectiveCat);
           if (list.isEmpty) list = itemRes.formats;
           MobileFormatOption? chosen;
           if (qual != 'best') {
@@ -576,55 +602,102 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     if (res.isCollection) {
       final selectedCount = res.items.where((i) => i.selected && i.isAvailable).length;
       final isGallery = res.contentType == 'gallery';
+      final isFiles = res.contentType == 'files';
+      final isAudioPlaylist = res.contentType == 'audio_playlist';
+      final isMixed = res.contentType == 'mixed_carousel';
+      final showGlobalBar = !isGallery && !isFiles;
+      final showQuality = showGlobalBar && !isAudioPlaylist;
+
+      final typeChoices = isAudioPlaylist
+          ? const [DropdownMenuItem(value: 'audio', child: Text('Audio Only'))]
+          : (isMixed
+              ? const [
+                  DropdownMenuItem(value: 'auto', child: Text('Original (Photo + Video)')),
+                  DropdownMenuItem(value: 'video_audio', child: Text('Video + Audio')),
+                  DropdownMenuItem(value: 'audio', child: Text('Audio Only')),
+                ]
+              : const [
+                  DropdownMenuItem(value: 'video_audio', child: Text('Video + Audio')),
+                  DropdownMenuItem(value: 'audio', child: Text('Audio Only')),
+                  DropdownMenuItem(value: 'video_only', child: Text('Video Only')),
+                ]);
+      final validCat = typeChoices.any((c) => c.value == _playlistGlobalCat)
+          ? _playlistGlobalCat
+          : typeChoices.first.value!;
+
       return Column(
         children: [
           ListTile(
             leading: res.thumbnailUrl != null
-                ? Image.network(res.thumbnailUrl!, width: 56, height: 56, fit: BoxFit.cover)
-                : const Icon(Icons.playlist_play, size: 40),
+                ? Image.network(
+                    res.thumbnailUrl!,
+                    width: 56,
+                    height: 56,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => const Icon(Icons.collections, size: 40),
+                  )
+                : Icon(
+                    isGallery
+                        ? Icons.photo_library
+                        : (isFiles ? Icons.folder_copy : Icons.playlist_play),
+                    size: 40,
+                  ),
             title: Text(res.title, maxLines: 2, overflow: TextOverflow.ellipsis),
             subtitle: Text('${res.platform} • ${res.items.length} items'),
           ),
-          if (!isGallery)
+          if (!showGlobalBar)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Chip(
+                  avatar: Icon(isGallery ? Icons.image : Icons.insert_drive_file, size: 18),
+                  label: Text(
+                    isGallery
+                        ? 'Image Gallery • Original quality preserved'
+                        : 'Files Collection • Original formats preserved',
+                  ),
+                ),
+              ),
+            ),
+          if (showGlobalBar)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               child: Row(
                 children: [
                   Expanded(
                     child: DropdownButtonFormField<String>(
-                      initialValue: _playlistGlobalCat,
+                      initialValue: validCat,
                       decoration: const InputDecoration(
                         labelText: 'Global Type',
                         isDense: true,
                         border: OutlineInputBorder(),
                       ),
-                      items: const [
-                        DropdownMenuItem(value: 'video_audio', child: Text('Video + Audio')),
-                        DropdownMenuItem(value: 'audio', child: Text('Audio Only')),
-                        DropdownMenuItem(value: 'video_only', child: Text('Video Only')),
-                      ],
+                      items: typeChoices,
                       onChanged: (v) {
                         if (v != null) setState(() => _playlistGlobalCat = v);
                       },
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _playlistGlobalQual,
-                      decoration: const InputDecoration(
-                        labelText: 'Quality',
-                        isDense: true,
-                        border: OutlineInputBorder(),
+                  if (showQuality) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        initialValue: _playlistGlobalQual,
+                        decoration: const InputDecoration(
+                          labelText: 'Quality',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        items: const ['best', '2160p', '1440p', '1080p', '720p', '480p', '360p']
+                            .map((q) => DropdownMenuItem(value: q, child: Text(q)))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setState(() => _playlistGlobalQual = v);
+                        },
                       ),
-                      items: const ['best', '2160p', '1440p', '1080p', '720p', '480p', '360p']
-                          .map((q) => DropdownMenuItem(value: q, child: Text(q)))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setState(() => _playlistGlobalQual = v);
-                      },
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -656,6 +729,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               itemCount: res.items.length,
               itemBuilder: (context, idx) {
                 final item = res.items[idx];
+                final canOverride = item.isAvailable && item.mediaType == 'video' && !isGallery && !isFiles;
                 final overrideTxt = (item.overrideCategory != null || item.overrideQuality != null)
                     ? ' [Override: ${item.overrideQuality ?? _playlistGlobalQual}]'
                     : '';
@@ -664,7 +738,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   onChanged: item.isAvailable
                       ? (v) => setState(() => item.selected = v ?? false)
                       : null,
-                  secondary: (!isGallery && item.isAvailable)
+                  secondary: canOverride
                       ? IconButton(
                           icon: const Icon(Icons.tune),
                           tooltip: 'Override quality/type',
@@ -677,9 +751,12 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                     overflow: TextOverflow.ellipsis,
                   ),
                   subtitle: item.isAvailable
-                      ? (item.durationSeconds != null
-                          ? Text(_formatDuration(item.durationSeconds!))
-                          : null)
+                      ? Text(
+                          [
+                            if (item.ext != null) item.ext!.toUpperCase(),
+                            if (item.durationSeconds != null) _formatDuration(item.durationSeconds!),
+                          ].join(' • '),
+                        )
                       : Text(item.unavailableReason ?? 'Unavailable'),
                 );
               },
@@ -1412,7 +1489,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   ),
                   child: Text(
                     [
-                      'App Version: 1.0.02',
+                      'App Version: 1.0.03',
                       'Android: ${_diagnostics['android_release'] ?? 'Android'} (SDK ${_diagnostics['android_sdk'] ?? '?'})',
                       'CPU ABI: ${_diagnostics['abi'] ?? 'arm64-v8a'}',
                       'Python: ${_diagnostics['python'] ?? '3.12'}',

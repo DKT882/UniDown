@@ -19,6 +19,7 @@ from universal_downloader.database.repositories import SettingsRepository
 from universal_downloader.extractors.direct_extractor import DirectHttpExtractor
 from universal_downloader.extractors.gallery_extractor import GalleryDlExtractor
 from universal_downloader.extractors.registry import ExtractorRegistry
+from universal_downloader.extractors.webpage_extractor import WebPageExtractor
 from universal_downloader.extractors.yt_dlp_extractor import YtDlpExtractor
 from universal_downloader.services.analysis_service import AnalysisService
 
@@ -304,3 +305,75 @@ def test_android_extractor_produces_video_audio_audio_only_and_video_only() -> N
     assert any(f["resolution"] == "2160p" and f["audio_media_url"] for f in va)
     assert any(f["resolution"] == "1080p" and f["audio_media_url"] for f in va)
     assert any(f["resolution"] == "360p" and f["audio_media_url"] is None for f in va)
+
+
+@pytest.mark.asyncio
+async def test_webpage_extractor_discovers_pdfs_and_multi_file_pages() -> None:
+    server = LocalTestHttpServer()
+    await server.start()
+    try:
+        pdf_url = server.add_route(
+            "/papers/paper.pdf",
+            ServerRoute(content=b"%PDF-1.7\n" + b"a" * 512, content_type="application/pdf"),
+        )
+        zip_url = server.add_route(
+            "/releases/app.zip",
+            ServerRoute(content=b"PK\x03\x04" + b"b" * 512, content_type="application/zip"),
+        )
+        single_pdf_page = server.add_route(
+            "/abs/2301",
+            ServerRoute(
+                content=(
+                    f'<html><head><title>Research Paper</title>'
+                    f'<meta name="citation_pdf_url" content="{pdf_url}">'
+                    f"</head><body>Abstract</body></html>"
+                ).encode(),
+                content_type="text/html",
+            ),
+        )
+        multi_file_page = server.add_route(
+            "/downloads",
+            ServerRoute(
+                content=(
+                    f'<html><head><title>Downloads</title></head><body>'
+                    f'<a href="{pdf_url}">Manual PDF</a>'
+                    f'<a href="{zip_url}">App Zip</a>'
+                    f"</body></html>"
+                ).encode(),
+                content_type="text/html",
+            ),
+        )
+
+        extractor = WebPageExtractor()
+        res_single = await extractor.analyze(single_pdf_page)
+        assert not res_single.is_collection
+        assert res_single.media is not None
+        assert res_single.media.content_type == ContentType.DOCUMENT
+        assert res_single.media.direct_url == pdf_url
+
+        res_multi = await extractor.analyze(multi_file_page)
+        assert res_multi.is_collection
+        assert res_multi.playlist is not None
+        assert res_multi.playlist.item_count == 2
+    finally:
+        await server.stop()
+
+
+def test_yt_dlp_all_unavailable_carousel_triggers_fallback() -> None:
+    from universal_downloader.core.exceptions import ContentUnavailableError
+
+    extractor = YtDlpExtractor()
+    raw_instagram_none = {
+        "_type": "playlist",
+        "title": "Post by user",
+        "extractor_key": "Instagram",
+        "entries": [None, None, None],
+    }
+    with pytest.raises(ContentUnavailableError):
+        extractor.normalize_info("https://www.instagram.com/p/C123/", raw_instagram_none)
+
+
+def test_registry_prioritizes_gallery_dl_for_instagram_carousel() -> None:
+    reg = ExtractorRegistry()
+    ordered = reg._order_candidates("https://www.instagram.com/p/C123456/")
+    assert ordered[0].name == "gallery_dl"

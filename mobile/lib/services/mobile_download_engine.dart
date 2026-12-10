@@ -226,6 +226,15 @@ class MobileDownloadEngine {
         proxyUrl: settings.proxyUrl.trim(),
         timeout: settings.connectionTimeoutSeconds.toDouble(),
       );
+      if (pyResult['redirect_direct_url'] is String &&
+          (pyResult['redirect_direct_url'] as String).isNotEmpty) {
+        return _probeDirectHttp(pyResult['redirect_direct_url'] as String);
+      }
+      if (pyResult['fallback_direct'] == false &&
+          pyResult['error'] is String &&
+          (pyResult['error'] as String).isNotEmpty) {
+        throw Exception(pyResult['error'] as String);
+      }
       if (pyResult['ok'] == true && pyResult['data'] is Map<String, dynamic>) {
         final data = pyResult['data'] as Map<String, dynamic>;
         final isCol = data['is_collection'] == true;

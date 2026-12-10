@@ -105,6 +105,7 @@ class MobilePlaylistItem {
   final double? durationSeconds;
   final String? thumbnailUrl;
   final String? ext;
+  final String mediaType; // video | audio | image | gif | document | archive | other
   final bool isAvailable;
   final String? unavailableReason;
   bool selected;
@@ -118,6 +119,7 @@ class MobilePlaylistItem {
     this.durationSeconds,
     this.thumbnailUrl,
     this.ext,
+    this.mediaType = 'video',
     this.isAvailable = true,
     this.unavailableReason,
     this.selected = true,
@@ -136,6 +138,7 @@ class MobilePlaylistItem {
           : null,
       thumbnailUrl: json['thumbnail_url']?.toString(),
       ext: json['ext']?.toString(),
+      mediaType: (json['media_type'] ?? 'video').toString(),
       isAvailable: avail,
       unavailableReason: json['unavailable_reason']?.toString(),
       selected: avail,

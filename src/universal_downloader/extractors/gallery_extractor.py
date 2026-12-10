@@ -10,7 +10,7 @@ from gallery_dl import exception as gdl_exception
 from gallery_dl import extractor as gdl_extractor
 from gallery_dl.job import DataJob
 
-from universal_downloader.core.constants import ContentType
+from universal_downloader.core.constants import VIDEO_EXTENSIONS, ContentType
 from universal_downloader.core.exceptions import (
     AnalysisCancelledError,
     ContentUnavailableError,
@@ -111,12 +111,17 @@ class GalleryDlExtractor(BaseExtractor):
         if len(urls) == 1:
             img_url = urls[0]
             ext = self._infer_ext(img_url, first_meta)
-            ctype = ContentType.GIF if ext == "gif" else ContentType.SINGLE_IMAGE
+            is_vid = f".{ext}" in VIDEO_EXTENSIONS
+            ctype = (
+                ContentType.SINGLE_VIDEO
+                if is_vid
+                else (ContentType.GIF if ext == "gif" else ContentType.SINGLE_IMAGE)
+            )
             title = str(
                 first_meta.get("title")
                 or first_meta.get("filename")
                 or first_meta.get("post_id")
-                or f"{platform} image"
+                or f"{platform} media"
             )
             filename = sanitize_filename(f"{title}.{ext}" if ext else title)
             media = MediaMetadata(
@@ -126,15 +131,17 @@ class GalleryDlExtractor(BaseExtractor):
                 content_type=ctype,
                 title=title,
                 uploader=first_meta.get("author") or first_meta.get("username"),
-                thumbnail_url=img_url,
+                thumbnail_url=first_meta.get("thumbnail") or (None if is_vid else img_url),
                 original_ext=ext,
                 formats=[
                     FormatOption(
                         format_id="original",
                         ext=ext or "jpg",
-                        quality_label="Original image",
+                        quality_label="Original video" if is_vid else "Original image",
                         width=first_meta.get("width"),
                         height=first_meta.get("height"),
+                        has_video=is_vid,
+                        has_audio=is_vid,
                         media_url=img_url,
                     )
                 ],
@@ -148,28 +155,39 @@ class GalleryDlExtractor(BaseExtractor):
                 media=media,
             )
 
-        # Multi-image gallery
+        # Multi-item gallery / carousel (supports images, GIFs, and mixed videos)
         items: list[PlaylistItem] = []
+        has_videos = False
         for idx, item_url in enumerate(urls, start=1):
             meta = meta_list[idx - 1] if idx - 1 < len(meta_list) else {}
             ext = self._infer_ext(item_url, meta)
-            raw_title = str(meta.get("title") or meta.get("filename") or f"Image {idx}")
+            is_vid = f".{ext}" in VIDEO_EXTENSIONS
+            if is_vid:
+                has_videos = True
+            ctype = (
+                ContentType.SINGLE_VIDEO
+                if is_vid
+                else (ContentType.GIF if ext == "gif" else ContentType.SINGLE_IMAGE)
+            )
+            raw_title = str(meta.get("title") or meta.get("filename") or f"Slide {idx}")
             filename = sanitize_filename(f"{raw_title}.{ext}" if ext else raw_title)
             item_meta = MediaMetadata(
                 url=item_url,
                 extractor=self.name,
                 platform=platform,
-                content_type=ContentType.GIF if ext == "gif" else ContentType.SINGLE_IMAGE,
+                content_type=ctype,
                 title=raw_title,
-                thumbnail_url=item_url,
+                thumbnail_url=meta.get("thumbnail") or (None if is_vid else item_url),
                 original_ext=ext,
                 formats=[
                     FormatOption(
                         format_id="original",
                         ext=ext or "jpg",
-                        quality_label="Original image",
+                        quality_label="Original video" if is_vid else "Original image",
                         width=meta.get("width"),
                         height=meta.get("height"),
+                        has_video=is_vid,
+                        has_audio=is_vid,
                         media_url=item_url,
                     )
                 ],
@@ -181,7 +199,7 @@ class GalleryDlExtractor(BaseExtractor):
                     index=idx,
                     url=item_url,
                     title=raw_title,
-                    thumbnail_url=item_url,
+                    thumbnail_url=meta.get("thumbnail") or (None if is_vid else item_url),
                     uploader=meta.get("author") or meta.get("username"),
                     is_available=True,
                     selected=True,
@@ -192,13 +210,13 @@ class GalleryDlExtractor(BaseExtractor):
         gallery_title = str(
             first_meta.get("gallery_title")
             or first_meta.get("title")
-            or f"{platform.title()} Gallery ({len(items)} items)"
+            or f"{platform.title()} {'Carousel' if has_videos else 'Gallery'} ({len(items)} items)"
         )
         playlist = PlaylistInfo(
             url=url,
             extractor=self.name,
             platform=platform,
-            content_type=ContentType.GALLERY,
+            content_type=ContentType.PLAYLIST if has_videos else ContentType.GALLERY,
             title=gallery_title,
             uploader=first_meta.get("author") or first_meta.get("username"),
             thumbnail_url=urls[0] if urls else None,

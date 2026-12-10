@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from universal_downloader.core.constants import (
+    AUDIO_FORMATS,
     IMAGE_FORMATS,
     VIDEO_FORMATS,
     VIDEO_RESOLUTIONS,
@@ -182,21 +183,39 @@ class PlaylistItemModel(QAbstractListModel):
 
 
 class _ItemOverrideDialog(QDialog):
-    """Per-item quality/format override dialog."""
+    """Per-item quality/format override dialog adapted to item content type."""
 
     def __init__(
-        self, item: PlaylistItem, *, is_gallery: bool, parent: QWidget | None = None
+        self, item: PlaylistItem, *, collection_kind: str, parent: QWidget | None = None
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"Override Options — #{item.index}")
+        self.setWindowTitle(f"Override Options - #{item.index}")
         layout = QVBoxLayout(self)
         form = QFormLayout()
 
+        item_ctype = item.metadata.content_type if item.metadata else None
+        is_image_item = collection_kind == "gallery" or item_ctype in {
+            ContentType.SINGLE_IMAGE,
+            ContentType.GIF,
+        }
+        is_audio_item = collection_kind == "audio" or item_ctype == ContentType.SINGLE_AUDIO
+        is_file_item = collection_kind == "files" or item_ctype in {
+            ContentType.DOCUMENT,
+            ContentType.ARCHIVE,
+            ContentType.DIRECT_FILE,
+        }
+
         self.fmt_combo = QComboBox()
         self.fmt_combo.addItem("Use global format", None)
-        formats = IMAGE_FORMATS[1:] if is_gallery else VIDEO_FORMATS
-        for fmt in formats:
-            self.fmt_combo.addItem(fmt.upper(), fmt)
+        if is_image_item:
+            for fmt in IMAGE_FORMATS[1:]:
+                self.fmt_combo.addItem(fmt.upper(), fmt)
+        elif is_audio_item:
+            for fmt in AUDIO_FORMATS:
+                self.fmt_combo.addItem(fmt.upper(), fmt)
+        elif not is_file_item:
+            for fmt in VIDEO_FORMATS:
+                self.fmt_combo.addItem(fmt.upper(), fmt)
         if item.override_format:
             idx = self.fmt_combo.findData(item.override_format)
             if idx >= 0:
@@ -204,8 +223,14 @@ class _ItemOverrideDialog(QDialog):
 
         self.qual_combo = QComboBox()
         self.qual_combo.addItem("Use global quality", None)
-        if not is_gallery:
-            for res in VIDEO_RESOLUTIONS:
+        show_qual = not is_image_item and not is_audio_item and not is_file_item
+        if show_qual:
+            avail_res = (
+                item.metadata.available_resolutions
+                if item.metadata and item.metadata.available_resolutions
+                else list(VIDEO_RESOLUTIONS)
+            )
+            for res in avail_res:
                 self.qual_combo.addItem(res, res)
             if item.override_quality:
                 idx = self.qual_combo.findData(item.override_quality)
@@ -213,7 +238,7 @@ class _ItemOverrideDialog(QDialog):
                     self.qual_combo.setCurrentIndex(idx)
 
         form.addRow("Format:", self.fmt_combo)
-        if not is_gallery:
+        if show_qual:
             form.addRow("Quality:", self.qual_combo)
         layout.addLayout(form)
 
@@ -235,6 +260,7 @@ class PlaylistScreen(QWidget):
         super().__init__(parent)
         self._controller = controller
         self._playlist: PlaylistInfo | None = None
+        self._collection_kind: str = "video"
         self._custom_dir: Path | None = None
 
         root = QVBoxLayout(self)
@@ -346,7 +372,8 @@ class PlaylistScreen(QWidget):
     def load_playlist(self, playlist: PlaylistInfo) -> None:
         self._playlist = playlist
         self._custom_dir = None
-        is_gallery = playlist.content_type == ContentType.GALLERY
+        self._collection_kind = self._detect_collection_kind(playlist)
+        is_gallery = self._collection_kind == "gallery"
 
         self.title_label.setText(playlist.title)
         est = (
@@ -359,7 +386,7 @@ class PlaylistScreen(QWidget):
         )
 
         self.thumb_label.setPixmap(QPixmap())
-        self.thumb_label.setText("Gallery" if is_gallery else "Playlist")
+        self.thumb_label.setText("Gallery" if is_gallery else "Collection")
         if playlist.thumbnail_url:
             cached = self._controller.request_thumbnail(playlist.thumbnail_url)
             if cached is not None:
@@ -376,28 +403,83 @@ class PlaylistScreen(QWidget):
         self.dest_edit.setText(str(default_dir))
 
         self.global_format_combo.clear()
-        if is_gallery:
+        self.global_quality_combo.clear()
+
+        if self._collection_kind == "gallery":
             for fmt in IMAGE_FORMATS:
                 self.global_format_combo.addItem(
                     "Original" if fmt == "original" else fmt.upper(), fmt
                 )
             self.global_quality_label.setVisible(False)
             self.global_quality_combo.setVisible(False)
+        elif self._collection_kind == "files":
+            self.global_format_combo.addItem("Original File (preserve format)", "original")
+            self.global_quality_label.setVisible(False)
+            self.global_quality_combo.setVisible(False)
+        elif self._collection_kind == "audio":
+            self.global_format_combo.addItem("Original Audio", "original")
+            for fmt in AUDIO_FORMATS:
+                self.global_format_combo.addItem(fmt.upper(), fmt)
+            self.global_quality_label.setVisible(False)
+            self.global_quality_combo.setVisible(False)
+        elif self._collection_kind == "mixed":
+            self.global_format_combo.addItem("Original (Auto Photo / Video)", "original")
+            for fmt in VIDEO_FORMATS:
+                self.global_format_combo.addItem(fmt.upper(), fmt)
+            self.global_quality_label.setVisible(True)
+            self.global_quality_combo.setVisible(True)
+            self._populate_playlist_resolutions(playlist, settings.default_video_quality)
         else:
             for fmt in VIDEO_FORMATS:
                 self.global_format_combo.addItem(fmt.upper(), fmt)
             self.global_format_combo.addItem("MP3 (Audio only)", "mp3")
             self.global_quality_label.setVisible(True)
             self.global_quality_combo.setVisible(True)
-            self.global_quality_combo.clear()
-            for res in VIDEO_RESOLUTIONS:
-                self.global_quality_combo.addItem(res, res)
-            idx = self.global_quality_combo.findData(settings.default_video_quality)
-            if idx >= 0:
-                self.global_quality_combo.setCurrentIndex(idx)
+            self._populate_playlist_resolutions(playlist, settings.default_video_quality)
 
         self.model.set_items(playlist.items, is_gallery=is_gallery)
         self._refresh_download_button()
+
+    @staticmethod
+    def _detect_collection_kind(playlist: PlaylistInfo) -> str:
+        if playlist.content_type == ContentType.GALLERY:
+            return "gallery"
+        types = {
+            item.metadata.content_type
+            for item in playlist.items
+            if item.is_available and item.metadata is not None
+        }
+        if not types:
+            return "video"
+        if types <= {ContentType.SINGLE_IMAGE, ContentType.GIF}:
+            return "gallery"
+        if types <= {ContentType.DOCUMENT, ContentType.ARCHIVE, ContentType.DIRECT_FILE}:
+            return "files"
+        if types == {ContentType.SINGLE_AUDIO}:
+            return "audio"
+        if bool(types & {ContentType.SINGLE_IMAGE, ContentType.GIF}) and bool(
+            types & {ContentType.SINGLE_VIDEO, ContentType.MEDIA_STREAM}
+        ):
+            return "mixed"
+        return "video"
+
+    def _populate_playlist_resolutions(self, playlist: PlaylistInfo, default_qual: str) -> None:
+        discovered: list[str] = []
+        for item in playlist.items:
+            if item.metadata and item.metadata.available_resolutions:
+                for res in item.metadata.available_resolutions:
+                    if res not in discovered:
+                        discovered.append(res)
+        if discovered:
+            discovered.sort(key=lambda r: int(r.rstrip("p")), reverse=True)
+            choices = ["best", *discovered]
+        else:
+            choices = list(VIDEO_RESOLUTIONS)
+        for res in choices:
+            self.global_quality_combo.addItem(res, res)
+        idx = self.global_quality_combo.findData(default_qual)
+        if idx >= 0:
+            self.global_quality_combo.setCurrentIndex(idx)
 
     def _set_all(self, selected: bool) -> None:
         self.model.select_all(selected)
@@ -417,11 +499,10 @@ class PlaylistScreen(QWidget):
         item = self.model.item_at(idx.row())
         if item is None or not item.is_available:
             return
-        is_gallery = self._playlist.content_type == ContentType.GALLERY
-        dlg = _ItemOverrideDialog(item, is_gallery=is_gallery, parent=self)
+        dlg = _ItemOverrideDialog(item, collection_kind=self._collection_kind, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             item.override_format = dlg.fmt_combo.currentData()
-            if not is_gallery:
+            if self._collection_kind not in {"gallery", "files", "audio"}:
                 item.override_quality = dlg.qual_combo.currentData()
             self.model.dataChanged.emit(idx, idx, [Qt.ItemDataRole.DisplayRole])
 
@@ -439,15 +520,28 @@ class PlaylistScreen(QWidget):
         selected = [i for i in self._playlist.items if i.selected and i.is_available]
         if not selected:
             return
-        is_gallery = self._playlist.content_type == ContentType.GALLERY
+        kind = self._collection_kind
         fmt = self.global_format_combo.currentData()
-        qual = self.global_quality_combo.currentData() if not is_gallery else None
-        audio_only = (fmt == "mp3") and not is_gallery
+        qual = (
+            self.global_quality_combo.currentData()
+            if kind in {"video", "mixed"}
+            else None
+        )
+        audio_only = (kind == "audio") or (fmt == "mp3" and kind == "video")
+        if kind == "gallery":
+            category = "image"
+        elif audio_only:
+            category = "audio"
+        elif kind in {"files", "mixed"}:
+            category = "original"
+        else:
+            category = "video"
         options = DownloadOptions(
-            category="image" if is_gallery else ("audio" if audio_only else "video"),
+            category=category,
             output_format=str(fmt) if fmt else None,
             target_resolution=str(qual) if qual else None,
             audio_only=audio_only,
+            keep_original=(fmt == "original"),
         )
         self._controller.enqueue_playlist(
             self._playlist, selected, options, self._custom_dir

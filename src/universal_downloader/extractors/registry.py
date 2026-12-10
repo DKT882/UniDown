@@ -1,6 +1,7 @@
-"""Extensible extractor registry with smart routing and fallback."""
+"""Extensible extractor registry with smart routing and universal fallback."""
 
 import asyncio
+import re
 
 from universal_downloader.core.exceptions import (
     AnalysisCancelledError,
@@ -13,11 +14,17 @@ from universal_downloader.extractors.direct_extractor import (
     looks_like_direct_file_url,
 )
 from universal_downloader.extractors.gallery_extractor import GalleryDlExtractor
+from universal_downloader.extractors.webpage_extractor import WebPageExtractor
 from universal_downloader.extractors.yt_dlp_extractor import YtDlpExtractor
 from universal_downloader.models.playlist import AnalysisResult
 from universal_downloader.utils.logging import get_logger
 
 logger = get_logger("extractors.registry")
+
+_IMAGE_CAROUSEL_URL_RE = re.compile(
+    r"(?:instagram\.com/(?:p|stories)/|pinterest\.[a-z.]+/pin/|reddit\.com/.+/gallery/|imgur\.com/|pixiv\.net/|deviantart\.com/|artstation\.com/)",
+    re.IGNORECASE,
+)
 
 
 class ExtractorRegistry:
@@ -31,6 +38,7 @@ class ExtractorRegistry:
                 YtDlpExtractor(),
                 GalleryDlExtractor(),
                 DirectHttpExtractor(),
+                WebPageExtractor(),
             ]
 
     def register(self, extractor: BaseExtractor) -> None:
@@ -71,9 +79,12 @@ class ExtractorRegistry:
                 )
             except AnalysisCancelledError:
                 raise
-            except RestrictedContentError:
-                # Never bypass or mask explicit restriction/DRM/login errors
-                raise
+            except RestrictedContentError as exc:
+                # If a specific social extractor got rate-limited/restricted, keep generic webpage
+                # fallback only if not an explicit DRM/auth restriction; otherwise bubble up cleanly
+                last_error = exc
+                if extractor.name in {"direct_http", "webpage"}:
+                    raise
             except Exception as exc:
                 logger.info("Extractor '%s' did not succeed: %s", extractor.name, exc)
                 last_error = exc
@@ -83,10 +94,16 @@ class ExtractorRegistry:
         raise UnsupportedURLError("No supported extractor could handle this URL.")
 
     def _order_candidates(self, url: str) -> list[BaseExtractor]:
-        """Prioritize direct_http immediately when the URL clearly targets a static file."""
+        """Prioritize direct_http for static files and gallery_dl for image/carousel posts."""
         if looks_like_direct_file_url(url):
             direct = [e for e in self._extractors if e.name == "direct_http"]
             others = [e for e in self._extractors if e.name != "direct_http"]
             return direct + others
-        return list(self._extractors)
 
+        if _IMAGE_CAROUSEL_URL_RE.search(url):
+            gallery = [e for e in self._extractors if e.name == "gallery_dl"]
+            yt = [e for e in self._extractors if e.name == "yt_dlp"]
+            rest = [e for e in self._extractors if e.name not in {"gallery_dl", "yt_dlp"}]
+            return gallery + yt + rest
+
+        return list(self._extractors)

@@ -364,3 +364,53 @@ def test_download_manager_filter_search_and_remove_preserves_file(
         timeout=3.0
     )
     assert completed_file.exists()
+
+
+def test_playlist_screen_adapts_controls_dynamically_by_content_type(qtbot, ui_window) -> None:
+    window, _controller, _queue = ui_window
+
+    # 1. Image gallery hides video quality selector and shows image formats
+    gallery = PlaylistInfo(
+        url="https://instagram.com/p/xyz",
+        extractor="gallery_dl",
+        platform="instagram",
+        content_type=ContentType.GALLERY,
+        title="Photo Carousel",
+        item_count=2,
+        items=[
+            PlaylistItem(index=1, url="https://cdn.example.com/1.jpg", title="Slide 1"),
+            PlaylistItem(index=2, url="https://cdn.example.com/2.jpg", title="Slide 2"),
+        ],
+    )
+    window.playlist_screen.load_playlist(gallery)
+    assert not window.playlist_screen.global_quality_combo.isVisibleTo(window.playlist_screen)
+    assert window.playlist_screen.global_format_combo.findData("png") >= 0
+    assert window.playlist_screen.global_format_combo.findData("mp4") == -1
+
+    # 2. Audio playlist hides video quality selector and shows audio formats
+    audio_pl = PlaylistInfo(
+        url="https://soundcloud.com/artist/sets/album",
+        extractor="yt_dlp",
+        platform="Soundcloud",
+        content_type=ContentType.PLAYLIST,
+        title="Album",
+        item_count=1,
+        items=[
+            PlaylistItem(
+                index=1,
+                url="https://soundcloud.com/artist/track1",
+                title="Track 1",
+                metadata=MediaMetadata(
+                    url="https://soundcloud.com/artist/track1",
+                    extractor="yt_dlp",
+                    platform="Soundcloud",
+                    content_type=ContentType.SINGLE_AUDIO,
+                    title="Track 1",
+                ),
+            )
+        ],
+    )
+    window.playlist_screen.load_playlist(audio_pl)
+    assert not window.playlist_screen.global_quality_combo.isVisibleTo(window.playlist_screen)
+    assert window.playlist_screen.global_format_combo.findData("mp3") >= 0
+    assert window.playlist_screen.global_format_combo.findData("mp4") == -1

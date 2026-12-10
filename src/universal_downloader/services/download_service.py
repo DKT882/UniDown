@@ -117,7 +117,25 @@ class DownloadService:
 
             if item.metadata is not None:
                 media = item.metadata
-                if (
+                if media.content_type in {
+                    ContentType.SINGLE_IMAGE,
+                    ContentType.GIF,
+                    ContentType.DOCUMENT,
+                    ContentType.ARCHIVE,
+                    ContentType.DIRECT_FILE,
+                }:
+                    item_opts.audio_only = False
+                    item_opts.video_only = False
+                    item_opts.target_resolution = None
+                    if media.content_type in {
+                        ContentType.DOCUMENT,
+                        ContentType.ARCHIVE,
+                        ContentType.DIRECT_FILE,
+                    }:
+                        item_opts.category = "original"
+                        item_opts.output_format = None
+                        item_opts.keep_original = True
+                elif (
                     item_opts.target_resolution
                     and item_opts.target_resolution != "best"
                     and media.available_resolutions
