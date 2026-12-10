@@ -1,6 +1,14 @@
-# Universal Media & File Downloader
+# Universal Media & File Downloader (UniDown)
 
-A cross-platform desktop application built with Python 3.12, PySide6, `yt-dlp`, `gallery-dl`, FFmpeg/FFprobe, HTTPX, Pydantic, and SQLite for analyzing, selecting, and reliably downloading videos, audio, images, galleries, playlists, and direct files.
+A cross-platform desktop & Android application for analyzing, selecting, and reliably downloading videos, audio, images, carousels, galleries, playlists, PDFs, and direct files.
+
+## Download for Users (No Setup Required)
+
+Download the ready-to-use installers from the [**Latest GitHub Release**](https://github.com/DKT882/UniDown/releases/latest):
+- **Windows**: Download `UniDown-Windows-x64.exe` (single-file app) or `UniDown-Windows-x64-Portable.zip` and double-click to run.
+- **Android**: Download `UniDown-Android.apk` and install it on your phone (tap **Scan app** or **Install without scanning** if Google Play Protect prompts for a first-time sideloaded APK). Use the Android **Share** icon in YouTube, Instagram, Chrome, etc. to send links directly to **Universal Downloader**.
+
+---
 
 ## Key Features
 

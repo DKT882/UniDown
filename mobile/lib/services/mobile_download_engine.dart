@@ -372,6 +372,7 @@ class MobileDownloadEngine {
     required String platform,
     String? thumbnailUrl,
     String? playlistTitle,
+    String? customTreeUri,
     int? totalBytes,
   }) async {
     final id = '${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}';
@@ -391,6 +392,7 @@ class MobileDownloadEngine {
       audioHttpHeaders: audioHttpHeaders,
       filename: sanitizeFilename(filename),
       subfolder: sub,
+      customTreeUri: customTreeUri ?? settings.customDownloadTreeUri,
       platform: platform,
       thumbnailUrl: thumbnailUrl,
       totalBytes: totalBytes,
@@ -630,6 +632,8 @@ class MobileDownloadEngine {
           tempPath: finalTempFile.path,
           filename: task.filename,
           subfolder: task.subfolder,
+          baseFolder: settings.downloadBaseFolder,
+          customTreeUri: task.customTreeUri,
         );
 
         task.savedLocation = saved.displayPath;

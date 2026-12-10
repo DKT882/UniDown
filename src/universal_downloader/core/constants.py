@@ -4,7 +4,7 @@ from enum import StrEnum
 
 APP_NAME = "Universal Downloader"
 APP_IDENTIFIER = "universal-downloader"
-APP_VERSION = "1.0.03"
+APP_VERSION = "1.0.04"
 
 DEFAULT_MAX_CONCURRENT_DOWNLOADS = 2
 DEFAULT_CHUNKS_PER_DOWNLOAD = 4

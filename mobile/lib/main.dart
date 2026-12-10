@@ -81,6 +81,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   bool _dlThumbnail = false;
   bool _dlSubtitles = false;
   bool _dlAutoCaptions = false;
+  String? _overrideTreeUri;
+  String? _overrideFolderLabel;
 
   // Playlist global choices
   String _playlistGlobalCat = 'video_audio';
@@ -223,6 +225,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       _dlThumbnail = false;
       _dlSubtitles = false;
       _dlAutoCaptions = false;
+      _overrideTreeUri = null;
+      _overrideFolderLabel = null;
     });
     try {
       final res = await widget.engine.analyzeUrl(url);
@@ -302,6 +306,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       contentType: contentType,
       platform: res.platform,
       thumbnailUrl: res.thumbnailUrl,
+      customTreeUri: _overrideTreeUri,
       totalBytes: fmt.filesizeBytes,
     );
 
@@ -369,6 +374,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           platform: res.platform,
           thumbnailUrl: item.thumbnailUrl,
           playlistTitle: res.title,
+          customTreeUri: _overrideTreeUri,
         );
       }
     } else {
@@ -392,6 +398,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               platform: res.platform,
               thumbnailUrl: item.thumbnailUrl,
               playlistTitle: res.title,
+              customTreeUri: _overrideTreeUri,
             );
             continue;
           }
@@ -429,6 +436,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               platform: itemRes.platform,
               thumbnailUrl: itemRes.thumbnailUrl,
               playlistTitle: res.title,
+              customTreeUri: _overrideTreeUri,
               totalBytes: chosen.filesizeBytes,
             );
           }
@@ -917,9 +925,27 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             ),
         ],
         const SizedBox(height: 10),
-        Text(
-          'Save to: Downloads/UniversalDownloader${destSub.isNotEmpty ? "/$destSub" : ""}',
-          style: Theme.of(context).textTheme.bodySmall,
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Save to: ${_overrideFolderLabel ?? widget.engine.settings.displayDownloadLocation}${destSub.isNotEmpty ? "/$destSub" : ""}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            TextButton(
+              onPressed: () async {
+                final picked = await AndroidBridge.pickDownloadFolder();
+                if (picked != null && mounted) {
+                  setState(() {
+                    _overrideTreeUri = picked.uri;
+                    _overrideFolderLabel = picked.label;
+                  });
+                }
+              },
+              child: const Text('Change'),
+            ),
+          ],
         ),
         const SizedBox(height: 18),
         SizedBox(
@@ -1252,6 +1278,37 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
+                ListTile(
+                  title: const Text('Download location'),
+                  subtitle: Text(s.displayDownloadLocation),
+                  trailing: Wrap(
+                    spacing: 4,
+                    children: [
+                      OutlinedButton(
+                        onPressed: () async {
+                          final picked = await AndroidBridge.pickDownloadFolder();
+                          if (picked != null) {
+                            s.customDownloadTreeUri = picked.uri;
+                            s.customDownloadLabel = picked.label;
+                            await widget.engine.saveSettings(s);
+                          }
+                        },
+                        child: const Text('Choose'),
+                      ),
+                      if (s.customDownloadTreeUri.isNotEmpty)
+                        IconButton(
+                          icon: const Icon(Icons.restore),
+                          tooltip: 'Reset to Downloads/UniversalDownloader',
+                          onPressed: () async {
+                            s.customDownloadTreeUri = '';
+                            s.customDownloadLabel = '';
+                            s.downloadBaseFolder = 'UniversalDownloader';
+                            await widget.engine.saveSettings(s);
+                          },
+                        ),
+                    ],
+                  ),
+                ),
                 SwitchListTile(
                   title: const Text('Auto-categorize downloads'),
                   subtitle: const Text('Organize into Videos, Audio, Images, Documents, Archives'),
@@ -1489,7 +1546,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   ),
                   child: Text(
                     [
-                      'App Version: 1.0.03',
+                      'App Version: 1.0.04',
                       'Android: ${_diagnostics['android_release'] ?? 'Android'} (SDK ${_diagnostics['android_sdk'] ?? '?'})',
                       'CPU ABI: ${_diagnostics['abi'] ?? 'arm64-v8a'}',
                       'Python: ${_diagnostics['python'] ?? '3.12'}',

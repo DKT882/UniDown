@@ -65,18 +65,31 @@ class AndroidBridge {
     return out ?? outputPath;
   }
 
+  static Future<({String uri, String label})?> pickDownloadFolder() async {
+    final raw = await _method.invokeMethod<Map<Object?, Object?>>('pickDownloadFolder');
+    if (raw == null) return null;
+    final uri = raw['uri']?.toString() ?? '';
+    final label = raw['label']?.toString() ?? 'Selected Folder';
+    if (uri.isEmpty) return null;
+    return (uri: uri, label: label);
+  }
+
   static Future<({String displayPath, String uri})> saveToDownloads({
     required String tempPath,
     required String filename,
     required String subfolder,
+    String baseFolder = 'UniversalDownloader',
+    String customTreeUri = '',
   }) async {
     final raw = await _method.invokeMethod<Map<Object?, Object?>>('saveToDownloads', {
       'tempPath': tempPath,
       'filename': filename,
       'subfolder': subfolder,
+      'baseFolder': baseFolder,
+      'customTreeUri': customTreeUri,
     });
     final displayPath =
-        raw?['displayPath']?.toString() ?? 'Downloads/UniversalDownloader/$subfolder/$filename';
+        raw?['displayPath']?.toString() ?? 'Downloads/$baseFolder/$subfolder/$filename';
     final uri = raw?['uri']?.toString() ?? displayPath;
     return (displayPath: displayPath, uri: uri);
   }

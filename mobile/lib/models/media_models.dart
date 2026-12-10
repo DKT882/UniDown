@@ -186,6 +186,9 @@ class MobileAnalysisResult {
 class MobileSettings {
   // General
   ThemeMode themeMode;
+  String downloadBaseFolder;
+  String customDownloadTreeUri;
+  String customDownloadLabel;
   bool autoCategorize;
   bool createPlaylistFolders;
   String filenameTemplate;
@@ -210,6 +213,9 @@ class MobileSettings {
 
   MobileSettings({
     this.themeMode = ThemeMode.system,
+    this.downloadBaseFolder = 'UniversalDownloader',
+    this.customDownloadTreeUri = '',
+    this.customDownloadLabel = '',
     this.autoCategorize = true,
     this.createPlaylistFolders = true,
     this.filenameTemplate = '{title}',
@@ -229,8 +235,15 @@ class MobileSettings {
     this.proxyUrl = '',
   });
 
+  String get displayDownloadLocation => customDownloadTreeUri.isNotEmpty
+      ? (customDownloadLabel.isNotEmpty ? customDownloadLabel : 'Custom Folder')
+      : 'Downloads/$downloadBaseFolder';
+
   Map<String, dynamic> toJson() => {
         'themeMode': themeMode.name,
+        'downloadBaseFolder': downloadBaseFolder,
+        'customDownloadTreeUri': customDownloadTreeUri,
+        'customDownloadLabel': customDownloadLabel,
         'autoCategorize': autoCategorize,
         'createPlaylistFolders': createPlaylistFolders,
         'filenameTemplate': filenameTemplate,
@@ -258,6 +271,9 @@ class MobileSettings {
     );
     return MobileSettings(
       themeMode: mode,
+      downloadBaseFolder: (j['downloadBaseFolder'] ?? 'UniversalDownloader').toString(),
+      customDownloadTreeUri: (j['customDownloadTreeUri'] ?? '').toString(),
+      customDownloadLabel: (j['customDownloadLabel'] ?? '').toString(),
       autoCategorize: j['autoCategorize'] != false,
       createPlaylistFolders: j['createPlaylistFolders'] != false,
       filenameTemplate: (j['filenameTemplate'] ?? '{title}').toString(),
@@ -292,6 +308,7 @@ class MobileDownloadTask {
   final Map<String, String> audioHttpHeaders;
   final String filename;
   final String subfolder;
+  final String customTreeUri;
   final String platform;
   final String? thumbnailUrl;
   final DateTime createdAt;
@@ -319,6 +336,7 @@ class MobileDownloadTask {
     this.audioHttpHeaders = const {},
     required this.filename,
     required this.subfolder,
+    this.customTreeUri = '',
     required this.platform,
     this.thumbnailUrl,
     DateTime? createdAt,
@@ -353,6 +371,7 @@ class MobileDownloadTask {
         'audioHttpHeaders': audioHttpHeaders,
         'filename': filename,
         'subfolder': subfolder,
+        'customTreeUri': customTreeUri,
         'platform': platform,
         'thumbnailUrl': thumbnailUrl,
         'createdAt': createdAt.toIso8601String(),
@@ -383,6 +402,7 @@ class MobileDownloadTask {
       audioHttpHeaders: MobileFormatOption._parseHeaders(j['audioHttpHeaders']),
       filename: (j['filename'] ?? 'download.bin').toString(),
       subfolder: (j['subfolder'] ?? 'Others').toString(),
+      customTreeUri: (j['customTreeUri'] ?? '').toString(),
       platform: (j['platform'] ?? '').toString(),
       thumbnailUrl: j['thumbnailUrl']?.toString(),
       createdAt: DateTime.tryParse((j['createdAt'] ?? '').toString()) ?? DateTime.now(),

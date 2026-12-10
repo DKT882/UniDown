@@ -1,5 +1,6 @@
 package com.universaldownloader.universal_downloader_mobile
 
+import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ContentValues
@@ -19,6 +20,7 @@ import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import io.flutter.embedding.android.FlutterActivity
@@ -37,11 +39,13 @@ class MainActivity : FlutterActivity() {
         private const val METHOD_CHANNEL = "com.universaldownloader/bridge"
         private const val EVENT_CHANNEL = "com.universaldownloader/shared_urls"
         private const val NOTIF_CHANNEL_ID = "unidown_downloads"
+        private const val PICK_FOLDER_REQUEST = 4091
         private val URL_PATTERN = Pattern.compile("https?://[^\\s<>\"'()]+", Pattern.CASE_INSENSITIVE)
     }
 
     private var initialSharedUrl: String? = null
     private var shareEventSink: EventChannel.EventSink? = null
+    private var pendingFolderResult: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newCachedThreadPool()
 
@@ -154,9 +158,17 @@ class MainActivity : FlutterActivity() {
                         val tempPath = call.argument<String>("tempPath") ?: ""
                         val filename = call.argument<String>("filename") ?: "download.bin"
                         val subfolder = call.argument<String>("subfolder") ?: "Others"
+                        val baseFolder = call.argument<String>("baseFolder") ?: "UniversalDownloader"
+                        val customTreeUri = call.argument<String>("customTreeUri") ?: ""
                         executor.execute {
                             try {
-                                val saved = copyToPublicDownloads(tempPath, filename, subfolder)
+                                val saved = copyToPublicDownloads(
+                                    tempPath,
+                                    filename,
+                                    subfolder,
+                                    baseFolder,
+                                    customTreeUri
+                                )
                                 mainHandler.post { result.success(saved) }
                             } catch (e: Exception) {
                                 mainHandler.post {
@@ -164,6 +176,23 @@ class MainActivity : FlutterActivity() {
                                 }
                             }
                         }
+                    }
+
+                    "pickDownloadFolder" -> {
+                        if (pendingFolderResult != null) {
+                            result.error("BUSY", "Folder picker already open", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingFolderResult = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                            addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                            )
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, PICK_FOLDER_REQUEST)
                     }
 
                     "openFile" -> {
@@ -183,6 +212,30 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PICK_FOLDER_REQUEST) {
+            val cb = pendingFolderResult
+            pendingFolderResult = null
+            if (resultCode == Activity.RESULT_OK && data?.data != null) {
+                val treeUri = data.data!!
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
+                }
+                val doc = DocumentFile.fromTreeUri(this, treeUri)
+                val label = doc?.name ?: treeUri.lastPathSegment ?: "Selected Folder"
+                cb?.success(mapOf("uri" to treeUri.toString(), "label" to label))
+            } else {
+                cb?.success(null)
+            }
+        }
     }
 
     private fun extractUrlFromIntent(intent: Intent?): String? {
@@ -374,18 +427,63 @@ class MainActivity : FlutterActivity() {
     private fun copyToPublicDownloads(
         tempPath: String,
         filename: String,
-        subfolder: String
+        subfolder: String,
+        baseFolder: String,
+        customTreeUri: String
     ): Map<String, String> {
         val srcFile = File(tempPath)
         if (!srcFile.exists()) {
             throw IllegalStateException("Temporary file not found: $tempPath")
         }
 
+        if (customTreeUri.isNotEmpty()) {
+            val rootDoc = DocumentFile.fromTreeUri(applicationContext, Uri.parse(customTreeUri))
+                ?: throw IllegalStateException("Selected download folder is no longer accessible.")
+            var targetDoc = rootDoc
+            for (seg in subfolder.split('/').filter { it.isNotBlank() }) {
+                val existing = targetDoc.findFile(seg)
+                targetDoc = if (existing != null && existing.isDirectory) {
+                    existing
+                } else {
+                    targetDoc.createDirectory(seg) ?: targetDoc
+                }
+            }
+            val ext = filename.substringAfterLast('.', "").lowercase()
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+            var finalName = filename
+            var counter = 1
+            val dotIdx = filename.lastIndexOf('.')
+            val stem = if (dotIdx > 0) filename.substring(0, dotIdx) else filename
+            val extPart = if (dotIdx > 0) filename.substring(dotIdx) else ""
+            while (targetDoc.findFile(finalName) != null && counter < 500) {
+                finalName = "$stem ($counter)$extPart"
+                counter++
+            }
+            val outDoc = targetDoc.createFile(mime, finalName)
+                ?: throw IllegalStateException("Could not create file in selected folder.")
+            contentResolver.openOutputStream(outDoc.uri)?.use { outStream ->
+                FileInputStream(srcFile).use { inStream ->
+                    inStream.copyTo(outStream, 65536)
+                }
+            } ?: throw IllegalStateException("Could not write to selected folder.")
+            srcFile.delete()
+            val rootLabel = rootDoc.name ?: "Custom Folder"
+            val subSuffix = if (subfolder.isNotEmpty()) "/$subfolder" else ""
+            return mapOf(
+                "displayPath" to "$rootLabel$subSuffix/$finalName",
+                "uri" to outDoc.uri.toString()
+            )
+        }
+
+        val safeBase = baseFolder.replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1f]"), "_").trim().ifEmpty {
+            "UniversalDownloader"
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val relativePath = if (subfolder.isNotEmpty()) {
-                "${Environment.DIRECTORY_DOWNLOADS}/UniversalDownloader/$subfolder"
+                "${Environment.DIRECTORY_DOWNLOADS}/$safeBase/$subfolder"
             } else {
-                "${Environment.DIRECTORY_DOWNLOADS}/UniversalDownloader"
+                "${Environment.DIRECTORY_DOWNLOADS}/$safeBase"
             }
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, filename)
@@ -413,7 +511,7 @@ class MainActivity : FlutterActivity() {
         } else {
             @Suppress("DEPRECATION")
             val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val sub = if (subfolder.isNotEmpty()) "UniversalDownloader/$subfolder" else "UniversalDownloader"
+            val sub = if (subfolder.isNotEmpty()) "$safeBase/$subfolder" else safeBase
             val targetDir = File(downloadsDir, sub)
             if (!targetDir.exists()) targetDir.mkdirs()
 
