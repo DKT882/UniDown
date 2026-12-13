@@ -122,7 +122,25 @@ class SettingsScreen(QWidget):
         self.start_minimized_chk = QCheckBox("Start application minimized")
         self.minimize_tray_chk = QCheckBox("Minimize to system tray")
 
+        self.glass_effect_chk = QCheckBox("Enable glass effect (translucent frosted panels)")
+        self.animations_chk = QCheckBox("Enable UI animations (smooth transitions & fades)")
+        bg_row = QHBoxLayout()
+        self.custom_bg_edit = QLineEdit()
+        self.custom_bg_edit.setPlaceholderText("Default ambient backdrop (choose PNG/JPG image)")
+        bg_browse = QPushButton("Browse...")
+        bg_browse.setProperty("class", "SecondaryButton")
+        bg_browse.clicked.connect(self._browse_background)
+        bg_clear = QPushButton("Clear")
+        bg_clear.setProperty("class", "SecondaryButton")
+        bg_clear.clicked.connect(lambda: self.custom_bg_edit.setText(""))
+        bg_row.addWidget(self.custom_bg_edit, 1)
+        bg_row.addWidget(bg_browse)
+        bg_row.addWidget(bg_clear)
+
         form.addRow("Theme:", self.theme_combo)
+        form.addRow("", self.glass_effect_chk)
+        form.addRow("", self.animations_chk)
+        form.addRow("Custom background:", bg_row)
         form.addRow("Default download folder:", dir_row)
         form.addRow("Filename template:", self.template_edit)
         form.addRow("Duplicate filenames:", self.duplicate_combo)
@@ -258,6 +276,9 @@ class SettingsScreen(QWidget):
     def load_from_config(self) -> None:
         s = self._controller.config.settings
         self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(s.theme)))
+        self.glass_effect_chk.setChecked(s.glass_effect)
+        self.animations_chk.setChecked(s.animations_enabled)
+        self.custom_bg_edit.setText(s.custom_background_path)
         self.download_dir_edit.setText(s.default_download_dir)
         self.auto_categorize_chk.setChecked(s.auto_categorize)
         self.playlist_folders_chk.setChecked(s.create_playlist_folders)
@@ -345,6 +366,16 @@ class SettingsScreen(QWidget):
         if chosen:
             self.cookies_edit.setText(chosen)
 
+    def _browse_background(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            "Choose Custom Background Image",
+            self.custom_bg_edit.text(),
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp);;All Files (*)",
+        )
+        if chosen:
+            self.custom_bg_edit.setText(chosen)
+
     def _clear_cache(self) -> None:
         removed = self._controller.clear_unused_cache()
         self.status_label.setText(f"Cleared {removed} unused temporary folder(s).")
@@ -355,13 +386,21 @@ class SettingsScreen(QWidget):
         self.load_from_config()
         app = QApplication.instance()
         if isinstance(app, QApplication):
-            apply_theme(app, defaults.theme)
+            apply_theme(
+                app,
+                defaults.theme,
+                glass_effect=defaults.glass_effect,
+                has_custom_bg=bool(defaults.custom_background_path),
+            )
         self.status_label.setText("Restored default settings.")
 
     def _save(self) -> None:
         try:
             candidate = AppSettings(
                 theme=self.theme_combo.currentData(),
+                glass_effect=self.glass_effect_chk.isChecked(),
+                animations_enabled=self.animations_chk.isChecked(),
+                custom_background_path=self.custom_bg_edit.text().strip(),
                 default_download_dir=self.download_dir_edit.text(),
                 auto_categorize=self.auto_categorize_chk.isChecked(),
                 create_playlist_folders=self.playlist_folders_chk.isChecked(),
@@ -394,7 +433,12 @@ class SettingsScreen(QWidget):
 
         app = QApplication.instance()
         if isinstance(app, QApplication):
-            apply_theme(app, saved.theme)
+            apply_theme(
+                app,
+                saved.theme,
+                glass_effect=saved.glass_effect,
+                has_custom_bg=bool(saved.custom_background_path),
+            )
         setup_logging(saved.log_level)
         self.refresh_diagnostics()
         self.status_label.setText("Settings saved.")

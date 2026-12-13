@@ -90,7 +90,12 @@ def run_gui(argv: list[str] | None = None) -> int:
     qt_app.setApplicationVersion(APP_VERSION)
 
     ctx = ApplicationContext()
-    apply_theme(qt_app, ctx.config.settings.theme)
+    apply_theme(
+        qt_app,
+        ctx.config.settings.theme,
+        glass_effect=ctx.config.settings.glass_effect,
+        has_custom_bg=bool(ctx.config.settings.custom_background_path),
+    )
 
     controller = AppController(
         runtime=ctx.runtime,

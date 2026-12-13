@@ -41,6 +41,7 @@ class MainActivity : FlutterActivity() {
         private const val NOTIF_CHANNEL_ID = "unidown_downloads"
         private const val PICK_FOLDER_REQUEST = 4091
         private const val PICK_COOKIES_REQUEST = 4092
+        private const val PICK_BACKGROUND_REQUEST = 4093
         private val URL_PATTERN = Pattern.compile("https?://[^\\s<>\"'()]+", Pattern.CASE_INSENSITIVE)
     }
 
@@ -48,6 +49,7 @@ class MainActivity : FlutterActivity() {
     private var shareEventSink: EventChannel.EventSink? = null
     private var pendingFolderResult: MethodChannel.Result? = null
     private var pendingCookiesResult: MethodChannel.Result? = null
+    private var pendingBackgroundResult: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newCachedThreadPool()
 
@@ -222,6 +224,32 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
+                    "pickBackgroundImage" -> {
+                        if (pendingBackgroundResult != null) {
+                            result.error("BUSY", "Image picker already open", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingBackgroundResult = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "image/*"
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, PICK_BACKGROUND_REQUEST)
+                    }
+
+                    "clearBackgroundImage" -> {
+                        try {
+                            applicationContext.filesDir.listFiles()?.forEach { f ->
+                                if (f.name.startsWith("custom_background.")) {
+                                    f.delete()
+                                }
+                            }
+                        } catch (_: Exception) {
+                        }
+                        result.success(true)
+                    }
+
                     "openFile" -> {
                         val uriOrPath = call.argument<String>("target") ?: ""
                         val filename = call.argument<String>("filename") ?: ""
@@ -281,6 +309,37 @@ class MainActivity : FlutterActivity() {
                         }
                     } catch (e: Exception) {
                         mainHandler.post { cb?.error("COOKIES_ERROR", e.message, null) }
+                    }
+                }
+            } else {
+                cb?.success(null)
+            }
+        } else if (requestCode == PICK_BACKGROUND_REQUEST) {
+            val cb = pendingBackgroundResult
+            pendingBackgroundResult = null
+            if (resultCode == Activity.RESULT_OK && data?.data != null) {
+                val uri = data.data!!
+                executor.execute {
+                    try {
+                        applicationContext.filesDir.listFiles()?.forEach { f ->
+                            if (f.name.startsWith("custom_background.")) {
+                                f.delete()
+                            }
+                        }
+                        val label = DocumentFile.fromSingleUri(this, uri)?.name ?: "background.jpg"
+                        val rawExt = label.substringAfterLast('.', "jpg").lowercase()
+                        val safeExt = if (rawExt in setOf("jpg", "jpeg", "png", "webp", "bmp")) rawExt else "jpg"
+                        val destFile = File(applicationContext.filesDir, "custom_background.$safeExt")
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            destFile.outputStream().use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+                        mainHandler.post {
+                            cb?.success(mapOf("path" to destFile.absolutePath, "label" to label))
+                        }
+                    } catch (e: Exception) {
+                        mainHandler.post { cb?.error("BACKGROUND_ERROR", e.message, null) }
                     }
                 }
             } else {

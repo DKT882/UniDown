@@ -1,10 +1,11 @@
 """Minimal, centered Home Screen with dynamic Paste/Search action and analysis state."""
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -29,12 +30,17 @@ class HomeScreen(QWidget):
         super().__init__(parent)
         self._controller = controller
         self._clipboard_connected = False
+        self._active_anims: list[QPropertyAnimation] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(32, 32, 32, 32)
         outer.addStretch(2)
 
-        center_col = QVBoxLayout()
+        self.hero_card = QFrame()
+        self.hero_card.setProperty("class", "Card")
+        self.hero_card.setMaximumWidth(820)
+        center_col = QVBoxLayout(self.hero_card)
+        center_col.setContentsMargins(32, 28, 32, 28)
         center_col.setAlignment(Qt.AlignmentFlag.AlignCenter)
         center_col.setSpacing(14)
 
@@ -132,7 +138,7 @@ class HomeScreen(QWidget):
         center_col.addWidget(self.error_container)
         center_col.addWidget(self.analyzing_card, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        outer.addLayout(center_col)
+        outer.addWidget(self.hero_card, alignment=Qt.AlignmentFlag.AlignCenter)
         outer.addStretch(3)
 
         # Wire interactions
@@ -197,6 +203,7 @@ class HomeScreen(QWidget):
     def _on_analysis_started(self, url: str) -> None:
         self._clear_error()
         self.analyzing_card.setVisible(True)
+        self._fade_in(self.analyzing_card)
         self.analyzing_status.setText(f"Analyzing {url[:70]}{'...' if len(url) > 70 else ''}")
         self.url_input.setEnabled(False)
         self.action_btn.setEnabled(False)
@@ -221,11 +228,33 @@ class HomeScreen(QWidget):
     def _show_error(self, message: str, *, details: str = "") -> None:
         self.error_label.setText(message)
         self.error_container.setVisible(True)
+        self._fade_in(self.error_container)
         has_details = bool(details and details != message)
         self.details_toggle_btn.setVisible(has_details)
         self.details_box.setPlainText(details)
         self.details_box.setVisible(False)
         self.details_toggle_btn.setText("Show details")
+
+    def _fade_in(self, widget: QWidget) -> None:
+        if not self._controller.config.settings.animations_enabled:
+            return
+        effect = QGraphicsOpacityEffect(widget)
+        widget.setGraphicsEffect(effect)
+        anim = QPropertyAnimation(effect, b"opacity", self)
+        anim.setDuration(190)
+        anim.setStartValue(0.25)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def _done() -> None:
+            if anim in self._active_anims:
+                self._active_anims.remove(anim)
+            if widget.graphicsEffect() is effect:
+                widget.setGraphicsEffect(None)
+
+        anim.finished.connect(_done)
+        self._active_anims.append(anim)
+        anim.start()
 
     def _clear_error(self) -> None:
         self.error_container.setVisible(False)

@@ -196,6 +196,10 @@ class MobileAnalysisResult {
 class MobileSettings {
   // General
   ThemeMode themeMode;
+  bool glassEffect;
+  bool animationsEnabled;
+  String customBackgroundPath;
+  String customBackgroundLabel;
   String downloadBaseFolder;
   String customDownloadTreeUri;
   String customDownloadLabel;
@@ -225,6 +229,10 @@ class MobileSettings {
 
   MobileSettings({
     this.themeMode = ThemeMode.system,
+    this.glassEffect = true,
+    this.animationsEnabled = true,
+    this.customBackgroundPath = '',
+    this.customBackgroundLabel = '',
     this.downloadBaseFolder = 'UniversalDownloader',
     this.customDownloadTreeUri = '',
     this.customDownloadLabel = '',
@@ -255,6 +263,10 @@ class MobileSettings {
 
   Map<String, dynamic> toJson() => {
         'themeMode': themeMode.name,
+        'glassEffect': glassEffect,
+        'animationsEnabled': animationsEnabled,
+        'customBackgroundPath': customBackgroundPath,
+        'customBackgroundLabel': customBackgroundLabel,
         'downloadBaseFolder': downloadBaseFolder,
         'customDownloadTreeUri': customDownloadTreeUri,
         'customDownloadLabel': customDownloadLabel,
@@ -287,6 +299,10 @@ class MobileSettings {
     );
     return MobileSettings(
       themeMode: mode,
+      glassEffect: j['glassEffect'] != false,
+      animationsEnabled: j['animationsEnabled'] != false,
+      customBackgroundPath: (j['customBackgroundPath'] ?? '').toString(),
+      customBackgroundLabel: (j['customBackgroundLabel'] ?? '').toString(),
       downloadBaseFolder: (j['downloadBaseFolder'] ?? 'UniversalDownloader').toString(),
       customDownloadTreeUri: (j['customDownloadTreeUri'] ?? '').toString(),
       customDownloadLabel: (j['customDownloadLabel'] ?? '').toString(),

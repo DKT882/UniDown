@@ -21,11 +21,19 @@ void main() {
 
     final settings = MobileSettings.fromJson({
       'themeMode': 'dark',
+      'glassEffect': false,
+      'animationsEnabled': false,
+      'customBackgroundPath': '/tmp/bg.jpg',
+      'customBackgroundLabel': 'bg.jpg',
       'chunksPerDownload': 8,
       'maxConcurrentDownloads': 3,
       'speedLimitKbps': 512,
     });
     expect(settings.themeMode, ThemeMode.dark);
+    expect(settings.glassEffect, isFalse);
+    expect(settings.animationsEnabled, isFalse);
+    expect(settings.customBackgroundPath, '/tmp/bg.jpg');
+    expect(settings.customBackgroundLabel, 'bg.jpg');
     expect(settings.chunksPerDownload, 8);
     expect(settings.maxConcurrentDownloads, 3);
     expect(settings.speedLimitKbps, 512);

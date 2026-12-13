@@ -3,11 +3,22 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QCloseEvent, QIcon
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPaintEvent,
+    QPixmap,
+    QRadialGradient,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -21,7 +32,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from universal_downloader.core.constants import ACTIVE_DOWNLOAD_STATUSES, APP_NAME, DownloadStatus
+from universal_downloader.core.constants import (
+    ACTIVE_DOWNLOAD_STATUSES,
+    APP_NAME,
+    DownloadStatus,
+    ThemeMode,
+)
 from universal_downloader.models.playlist import AnalysisResult
 from universal_downloader.ui.controllers.app_controller import AppController
 from universal_downloader.ui.screens.download_manager_screen import DownloadManagerScreen
@@ -29,6 +45,84 @@ from universal_downloader.ui.screens.home_screen import HomeScreen
 from universal_downloader.ui.screens.playlist_screen import PlaylistScreen
 from universal_downloader.ui.screens.preview_screen import ContentPreviewScreen
 from universal_downloader.ui.screens.settings_screen import SettingsScreen
+from universal_downloader.ui.themes.theme import apply_theme, resolve_effective_theme
+
+
+class _RootBackdropWidget(QWidget):
+    """Paints custom background wallpaper or ambient frosted-glass backdrop."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("RootContainer")
+        self._glass_enabled = True
+        self._is_dark = True
+        self._bg_path = ""
+        self._cached_pixmap: QPixmap | None = None
+
+    def configure(self, *, glass_enabled: bool, is_dark: bool, bg_path: str) -> None:
+        self._glass_enabled = glass_enabled
+        self._is_dark = is_dark
+        cleaned = bg_path.strip()
+        if cleaned != self._bg_path:
+            self._bg_path = cleaned
+            self._cached_pixmap = None
+            if cleaned and Path(cleaned).is_file():
+                pix = QPixmap(cleaned)
+                if not pix.isNull():
+                    self._cached_pixmap = pix
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if self._cached_pixmap is not None:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            scaled = self._cached_pixmap.scaled(
+                self.size(),
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            x = (self.width() - scaled.width()) // 2
+            y = (self.height() - scaled.height()) // 2
+            painter.drawPixmap(x, y, scaled)
+            scrim = (
+                QColor(10, 14, 24, 130)
+                if self._is_dark
+                else QColor(244, 247, 255, 130)
+            )
+            painter.fillRect(self.rect(), scrim)
+            return
+
+        if self._glass_enabled:
+            painter = QPainter(self)
+            rect = self.rect()
+            grad = QLinearGradient(0, 0, self.width(), self.height())
+            if self._is_dark:
+                grad.setColorAt(0.0, QColor("#0B101E"))
+                grad.setColorAt(0.5, QColor("#11192E"))
+                grad.setColorAt(1.0, QColor("#17152B"))
+            else:
+                grad.setColorAt(0.0, QColor("#E9F0FC"))
+                grad.setColorAt(0.5, QColor("#F6F8FD"))
+                grad.setColorAt(1.0, QColor("#EDEAF9"))
+            painter.fillRect(rect, grad)
+
+            radius = max(self.width(), self.height()) * 0.65
+            orb1 = QRadialGradient(self.width() * 0.18, self.height() * 0.15, radius)
+            orb1.setColorAt(
+                0.0, QColor(59, 130, 246, 70 if self._is_dark else 55)
+            )
+            orb1.setColorAt(1.0, QColor(59, 130, 246, 0))
+            painter.fillRect(rect, orb1)
+
+            orb2 = QRadialGradient(self.width() * 0.85, self.height() * 0.82, radius)
+            orb2.setColorAt(
+                0.0, QColor(139, 92, 246, 65 if self._is_dark else 48)
+            )
+            orb2.setColorAt(1.0, QColor(139, 92, 246, 0))
+            painter.fillRect(rect, orb2)
+            return
+
+        super().paintEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -38,6 +132,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._controller = controller
         self._force_quit = False
+        self._screen_anim: QPropertyAnimation | None = None
         self.setWindowTitle(APP_NAME)
         self._app_icon = self._load_app_icon()
         if not self._app_icon.isNull():
@@ -45,11 +140,10 @@ class MainWindow(QMainWindow):
         self.resize(1080, 740)
         self.setMinimumSize(860, 580)
 
-        root = QWidget()
-        root.setObjectName("RootContainer")
-        self.setCentralWidget(root)
+        self._root_backdrop = _RootBackdropWidget()
+        self.setCentralWidget(self._root_backdrop)
 
-        layout = QVBoxLayout(root)
+        layout = QVBoxLayout(self._root_backdrop)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
@@ -117,9 +211,32 @@ class MainWindow(QMainWindow):
         controller.task_added.connect(lambda _id: self._update_download_badge())
         controller.task_updated.connect(lambda _ev: self._update_download_badge())
         controller.task_removed.connect(lambda _id: self._update_download_badge())
+        controller.settings_changed.connect(lambda _s: self._refresh_appearance())
 
+        self._refresh_appearance()
         self.show_screen("home")
         self._update_download_badge()
+
+    def _refresh_appearance(self) -> None:
+        if self._controller is None:
+            return
+        s = self._controller.config.settings
+        app = QApplication.instance()
+        effective = resolve_effective_theme(
+            s.theme, app if isinstance(app, QApplication) else None
+        )
+        if isinstance(app, QApplication):
+            apply_theme(
+                app,
+                s.theme,
+                glass_effect=s.glass_effect,
+                has_custom_bg=bool(s.custom_background_path),
+            )
+        self._root_backdrop.configure(
+            glass_enabled=s.glass_effect,
+            is_dark=(effective == ThemeMode.DARK),
+            bg_path=s.custom_background_path,
+        )
 
     def show_screen(self, name: str) -> None:
         mapping = {
@@ -130,7 +247,15 @@ class MainWindow(QMainWindow):
             "settings": self.settings_screen,
         }
         target = mapping.get(name, self.home_screen)
+        changed = self.stack.currentWidget() is not target
         self.stack.setCurrentWidget(target)
+
+        if (
+            changed
+            and self._controller is not None
+            and self._controller.config.settings.animations_enabled
+        ):
+            self._animate_fade_in(target)
 
         active_nav = "home" if name in {"home", "preview", "playlist"} else name
         for key, btn in (
@@ -141,6 +266,26 @@ class MainWindow(QMainWindow):
             btn.setProperty("active", key == active_nav)
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+
+    def _animate_fade_in(self, widget: QWidget) -> None:
+        if self._screen_anim is not None:
+            self._screen_anim.stop()
+            self._screen_anim = None
+        effect = QGraphicsOpacityEffect(widget)
+        widget.setGraphicsEffect(effect)
+        anim = QPropertyAnimation(effect, b"opacity", self)
+        anim.setDuration(220)
+        anim.setStartValue(0.2)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def _cleanup() -> None:
+            if widget.graphicsEffect() is effect:
+                widget.setGraphicsEffect(None)
+
+        anim.finished.connect(_cleanup)
+        self._screen_anim = anim
+        anim.start()
 
     def _on_analysis_succeeded(self, result: AnalysisResult) -> None:
         if result.is_collection and result.playlist is not None:

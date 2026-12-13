@@ -91,6 +91,21 @@ class AndroidBridge {
     } catch (_) {}
   }
 
+  static Future<({String path, String label})?> pickBackgroundImage() async {
+    final raw = await _method.invokeMethod<Map<Object?, Object?>>('pickBackgroundImage');
+    if (raw == null) return null;
+    final path = raw['path']?.toString() ?? '';
+    final label = raw['label']?.toString() ?? 'Custom Image';
+    if (path.isEmpty) return null;
+    return (path: path, label: label);
+  }
+
+  static Future<void> clearBackgroundImage() async {
+    try {
+      await _method.invokeMethod('clearBackgroundImage');
+    } catch (_) {}
+  }
+
   static Future<({String displayPath, String uri})> saveToDownloads({
     required String tempPath,
     required String filename,

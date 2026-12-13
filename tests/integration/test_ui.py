@@ -414,3 +414,46 @@ def test_playlist_screen_adapts_controls_dynamically_by_content_type(qtbot, ui_w
     assert not window.playlist_screen.global_quality_combo.isVisibleTo(window.playlist_screen)
     assert window.playlist_screen.global_format_combo.findData("mp3") >= 0
     assert window.playlist_screen.global_format_combo.findData("mp4") == -1
+
+
+def test_glass_effect_animations_and_custom_background_toggles(qtbot, ui_window, tmp_path) -> None:
+    from PySide6.QtGui import QImage
+
+    window, controller, _queue = ui_window
+    settings_screen = window.settings_screen
+
+    # Create a tiny valid PNG wallpaper on disk
+    bg_file = tmp_path / "bg.png"
+    img = QImage(32, 32, QImage.Format.Format_RGB32)
+    img.fill(Qt.GlobalColor.darkBlue)
+    assert img.save(str(bg_file))
+
+    assert settings_screen.glass_effect_chk.isChecked()
+    assert settings_screen.animations_chk.isChecked()
+
+    # Toggle off glass & animations, set custom background, and save
+    settings_screen.glass_effect_chk.setChecked(False)
+    settings_screen.animations_chk.setChecked(False)
+    settings_screen.custom_bg_edit.setText(str(bg_file))
+    settings_screen._save()
+
+    assert controller.config.settings.glass_effect is False
+    assert controller.config.settings.animations_enabled is False
+    assert controller.config.settings.custom_background_path == str(bg_file)
+    assert window._root_backdrop._cached_pixmap is not None
+
+    # Switching screens works with animations disabled
+    window.show_screen("downloads")
+    assert window.stack.currentWidget() is window.downloads_screen
+
+    # Re-enable glass & animations cleanly
+    settings_screen.glass_effect_chk.setChecked(True)
+    settings_screen.animations_chk.setChecked(True)
+    settings_screen.custom_bg_edit.setText("")
+    settings_screen._save()
+
+    assert controller.config.settings.glass_effect is True
+    assert controller.config.settings.animations_enabled is True
+    assert window._root_backdrop._cached_pixmap is None
+    window.show_screen("home")
+    assert window.stack.currentWidget() is window.home_screen

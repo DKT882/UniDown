@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +8,65 @@ import 'package:flutter/services.dart';
 import 'models/media_models.dart';
 import 'services/android_bridge.dart';
 import 'services/mobile_download_engine.dart';
+
+class _GlassPanel extends StatelessWidget {
+  final bool enabled;
+  final Widget child;
+  final double radius;
+  final EdgeInsetsGeometry? padding;
+  final EdgeInsetsGeometry? margin;
+  final bool isBar;
+
+  const _GlassPanel({
+    required this.enabled,
+    required this.child,
+    this.radius = 16,
+    this.padding,
+    this.margin,
+    this.isBar = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (!enabled) {
+      if (isBar) return child;
+      return Card(
+        margin: margin ?? EdgeInsets.zero,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius)),
+        child: padding != null ? Padding(padding: padding!, child: child) : child,
+      );
+    }
+
+    final fillColor = isDark
+        ? Colors.white.withValues(alpha: isBar ? 0.09 : 0.08)
+        : Colors.white.withValues(alpha: isBar ? 0.72 : 0.66);
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.16)
+        : Colors.white.withValues(alpha: 0.85);
+
+    return Container(
+      margin: margin,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: Container(
+            padding: padding,
+            decoration: BoxDecoration(
+              color: fillColor,
+              borderRadius: BorderRadius.circular(radius),
+              border: isBar
+                  ? Border(top: BorderSide(color: borderColor, width: 0.8))
+                  : Border.all(color: borderColor, width: 1),
+            ),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -482,8 +543,38 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             t.status == MobileDownloadStatus.merging)
         .length;
 
-    return Scaffold(
+    final s = widget.engine.settings;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final glass = s.glassEffect;
+    final animDur =
+        s.animationsEnabled ? const Duration(milliseconds: 240) : Duration.zero;
+    final hasCustomBg =
+        s.customBackgroundPath.isNotEmpty && File(s.customBackgroundPath).existsSync();
+    final useBackdrop = glass || hasCustomBg;
+
+    final Widget activeTab = _tabIndex == 0
+        ? KeyedSubtree(key: const ValueKey('tab_0'), child: _buildHomeTab())
+        : (_tabIndex == 1
+            ? KeyedSubtree(key: const ValueKey('tab_1'), child: _buildDownloadsTab())
+            : KeyedSubtree(key: const ValueKey('tab_2'), child: _buildSettingsTab()));
+
+    final scaffold = Scaffold(
+      backgroundColor: useBackdrop ? Colors.transparent : null,
       appBar: AppBar(
+        backgroundColor: glass
+            ? (isDark
+                ? Colors.black.withValues(alpha: 0.25)
+                : Colors.white.withValues(alpha: 0.45))
+            : null,
+        elevation: 0,
+        flexibleSpace: glass
+            ? ClipRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                  child: const SizedBox.expand(),
+                ),
+              )
+            : null,
         title: const Text('Universal Downloader'),
         actions: [
           if (_analysisResult != null && _tabIndex == 0)
@@ -494,135 +585,273 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             ),
         ],
       ),
-      body: IndexedStack(
-        index: _tabIndex,
-        children: [
-          _buildHomeTab(),
-          _buildDownloadsTab(),
-          _buildSettingsTab(),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (i) => setState(() => _tabIndex = i),
-        destinations: [
-          const NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Home'),
-          NavigationDestination(
-            icon: Badge(
-              isLabelVisible: activeCount > 0,
-              label: Text('$activeCount'),
-              child: const Icon(Icons.download_outlined),
+      body: AnimatedSwitcher(
+        duration: animDur,
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder: (child, animation) {
+          if (!s.animationsEnabled) return child;
+          return FadeTransition(
+            opacity: animation,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.025),
+                end: Offset.zero,
+              ).animate(animation),
+              child: child,
             ),
-            label: 'Downloads',
-          ),
-          const NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Settings'),
-        ],
+          );
+        },
+        child: activeTab,
       ),
+      bottomNavigationBar: _GlassPanel(
+        enabled: glass,
+        radius: 0,
+        isBar: true,
+        child: NavigationBar(
+          backgroundColor: glass ? Colors.transparent : null,
+          elevation: glass ? 0 : null,
+          selectedIndex: _tabIndex,
+          onDestinationSelected: (i) => setState(() => _tabIndex = i),
+          destinations: [
+            const NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Home'),
+            NavigationDestination(
+              icon: Badge(
+                isLabelVisible: activeCount > 0,
+                label: Text('$activeCount'),
+                child: const Icon(Icons.download_outlined),
+              ),
+              label: 'Downloads',
+            ),
+            const NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Settings'),
+          ],
+        ),
+      ),
+    );
+
+    if (!useBackdrop) return scaffold;
+
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: hasCustomBg
+              ? Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Image.file(
+                      File(s.customBackgroundPath),
+                      fit: BoxFit.cover,
+                    ),
+                    Container(
+                      color: isDark
+                          ? Colors.black.withValues(alpha: 0.46)
+                          : Colors.white.withValues(alpha: 0.24),
+                    ),
+                  ],
+                )
+              : Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: isDark
+                          ? const [Color(0xFF0A101E), Color(0xFF121A30), Color(0xFF19152E)]
+                          : const [Color(0xFFE7EFFC), Color(0xFFF4F7FD), Color(0xFFECE9FA)],
+                    ),
+                  ),
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        top: -90,
+                        left: -70,
+                        child: Container(
+                          width: 280,
+                          height: 280,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: RadialGradient(
+                              colors: [
+                                const Color(0xFF3B82F6).withValues(alpha: isDark ? 0.28 : 0.22),
+                                const Color(0xFF3B82F6).withValues(alpha: 0),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: -100,
+                        right: -70,
+                        child: Container(
+                          width: 300,
+                          height: 300,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: RadialGradient(
+                              colors: [
+                                const Color(0xFF8B5CF6).withValues(alpha: isDark ? 0.26 : 0.18),
+                                const Color(0xFF8B5CF6).withValues(alpha: 0),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+        ),
+        scaffold,
+      ],
     );
   }
 
   Widget _buildHomeTab() {
-    if (_analysisResult != null) {
-      return _buildPreviewView(_analysisResult!);
-    }
-
+    final s = widget.engine.settings;
+    final animDur =
+        s.animationsEnabled ? const Duration(milliseconds: 220) : Duration.zero;
     final hasText = _urlController.text.trim().isNotEmpty;
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.cloud_download_rounded, size: 56),
-              const SizedBox(height: 12),
-              Text(
-                'Universal Downloader',
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Paste a link or tap Share in any Android app to analyze & download.',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+
+    final Widget homeContent = _analysisResult != null
+        ? KeyedSubtree(
+            key: ValueKey('preview_${_analysisResult!.originalUrl}'),
+            child: _buildPreviewView(_analysisResult!),
+          )
+        : KeyedSubtree(
+            key: const ValueKey('home_landing'),
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: _GlassPanel(
+                    enabled: s.glassEffect,
+                    radius: 22,
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 26),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.cloud_download_rounded, size: 56),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Universal Downloader',
+                          style: Theme.of(context)
+                              .textTheme
+                              .headlineSmall
+                              ?.copyWith(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Paste a link or tap Share in any Android app to analyze & download.',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              ),
+                        ),
+                        const SizedBox(height: 22),
+                        TextField(
+                          controller: _urlController,
+                          enabled: !_analyzing,
+                          keyboardType: TextInputType.url,
+                          textInputAction: TextInputAction.search,
+                          onSubmitted: (_) => _onDynamicAction(),
+                          decoration: InputDecoration(
+                            hintText: 'Paste any media or file link here...',
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                            suffixIcon: hasText
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear),
+                                    onPressed: () => _urlController.clear(),
+                                  )
+                                : null,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 48,
+                          child: FilledButton.icon(
+                            onPressed: _analyzing ? null : _onDynamicAction,
+                            icon: AnimatedSwitcher(
+                              duration: animDur,
+                              child: Icon(
+                                hasText ? Icons.search : Icons.content_paste,
+                                key: ValueKey('btn_icon_$hasText'),
+                              ),
+                            ),
+                            label: AnimatedSwitcher(
+                              duration: animDur,
+                              child: Text(
+                                hasText ? 'Search' : 'Paste from Clipboard',
+                                key: ValueKey('btn_lbl_$hasText'),
+                              ),
+                            ),
+                          ),
+                        ),
+                        AnimatedSize(
+                          duration: animDur,
+                          curve: Curves.easeOutCubic,
+                          child: Column(
+                            children: [
+                              if (_analyzing) ...[
+                                const SizedBox(height: 20),
+                                const LinearProgressIndicator(),
+                                const SizedBox(height: 8),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    const Text('Analyzing link & discovering formats...'),
+                                    const SizedBox(width: 12),
+                                    TextButton(
+                                      onPressed: () => setState(() => _analyzing = false),
+                                      child: const Text('Cancel'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                              if (_errorText != null) ...[
+                                const SizedBox(height: 14),
+                                Text(
+                                  _errorText!,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                                ),
+                                if (_errorDetails != null && _errorDetails != _errorText) ...[
+                                  TextButton(
+                                    onPressed: () =>
+                                        setState(() => _showErrorDetails = !_showErrorDetails),
+                                    child: Text(_showErrorDetails ? 'Hide details' : 'Show details'),
+                                  ),
+                                  if (_showErrorDetails)
+                                    Container(
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(
+                                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: SelectableText(
+                                        _errorDetails!,
+                                        style:
+                                            const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                                      ),
+                                    ),
+                                ],
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
-              ),
-              const SizedBox(height: 24),
-              TextField(
-                controller: _urlController,
-                enabled: !_analyzing,
-                keyboardType: TextInputType.url,
-                textInputAction: TextInputAction.search,
-                onSubmitted: (_) => _onDynamicAction(),
-                decoration: InputDecoration(
-                  hintText: 'Paste any media or file link here...',
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                  suffixIcon: hasText
-                      ? IconButton(
-                          icon: const Icon(Icons.clear),
-                          onPressed: () => _urlController.clear(),
-                        )
-                      : null,
-                ),
-              ),
-              const SizedBox(height: 14),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: FilledButton.icon(
-                  onPressed: _analyzing ? null : _onDynamicAction,
-                  icon: Icon(hasText ? Icons.search : Icons.content_paste),
-                  label: Text(hasText ? 'Search' : 'Paste from Clipboard'),
-                ),
-              ),
-              if (_analyzing) ...[
-                const SizedBox(height: 20),
-                const LinearProgressIndicator(),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Text('Analyzing link & discovering formats...'),
-                    const SizedBox(width: 12),
-                    TextButton(
-                      onPressed: () => setState(() => _analyzing = false),
-                      child: const Text('Cancel'),
-                    ),
-                  ],
-                ),
-              ],
-              if (_errorText != null) ...[
-                const SizedBox(height: 14),
-                Text(
-                  _errorText!,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-                if (_errorDetails != null && _errorDetails != _errorText) ...[
-                  TextButton(
-                    onPressed: () => setState(() => _showErrorDetails = !_showErrorDetails),
-                    child: Text(_showErrorDetails ? 'Hide details' : 'Show details'),
                   ),
-                  if (_showErrorDetails)
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: SelectableText(
-                        _errorDetails!,
-                        style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
-                      ),
-                    ),
-                ],
-              ],
-            ],
-          ),
-        ),
-      ),
+                ),
+              ),
+            ),
+          );
+
+    return AnimatedSwitcher(
+      duration: animDur,
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      child: homeContent,
     );
   }
 
@@ -1160,102 +1389,111 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       'ETA $etaStr$connStr',
     ].join(' • ');
 
-    return Card(
+    final s = widget.engine.settings;
+    return _GlassPanel(
+      enabled: s.glassEffect,
+      radius: 16,
       margin: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(t.filename, style: const TextStyle(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 4),
-            Text(
-              '${t.status.name.toUpperCase()} • ${t.statusNote ?? t.platform}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 8),
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(t.filename, style: const TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          Text(
+            '${t.status.name.toUpperCase()} • ${t.statusNote ?? t.platform}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          if (t.totalBytes != null && s.animationsEnabled)
+            TweenAnimationBuilder<double>(
+              tween: Tween<double>(end: t.progress.clamp(0.0, 1.0)),
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOut,
+              builder: (context, val, _) => LinearProgressIndicator(value: val),
+            )
+          else
             LinearProgressIndicator(value: t.totalBytes != null ? t.progress : null),
-            const SizedBox(height: 6),
-            Text(metrics, style: Theme.of(context).textTheme.bodySmall),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (t.status == MobileDownloadStatus.downloading ||
-                    t.status == MobileDownloadStatus.queued ||
-                    t.status == MobileDownloadStatus.waitingForNetwork)
-                  IconButton(
-                    icon: const Icon(Icons.pause),
-                    tooltip: 'Pause',
-                    onPressed: () => widget.engine.pause(t.id),
-                  ),
-                if (t.status == MobileDownloadStatus.paused ||
-                    t.status == MobileDownloadStatus.waitingForNetwork)
-                  IconButton(
-                    icon: const Icon(Icons.play_arrow),
-                    tooltip: 'Resume',
-                    onPressed: () => widget.engine.resume(t.id),
-                  ),
-                if (t.status == MobileDownloadStatus.failed)
-                  IconButton(
-                    icon: const Icon(Icons.refresh),
-                    tooltip: 'Retry',
-                    onPressed: () => widget.engine.retry(t.id),
-                  ),
-                if (t.status == MobileDownloadStatus.completed && t.openTargetUri != null)
-                  IconButton(
-                    icon: const Icon(Icons.open_in_new),
-                    tooltip: 'Open File',
-                    onPressed: () => AndroidBridge.openFile(t.openTargetUri!, t.filename),
-                  ),
+          const SizedBox(height: 6),
+          Text(metrics, style: Theme.of(context).textTheme.bodySmall),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              if (t.status == MobileDownloadStatus.downloading ||
+                  t.status == MobileDownloadStatus.queued ||
+                  t.status == MobileDownloadStatus.waitingForNetwork)
                 IconButton(
-                  icon: const Icon(Icons.link),
-                  tooltip: 'Copy Source URL',
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: t.sourceUrl));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Source URL copied')),
-                    );
-                  },
+                  icon: const Icon(Icons.pause),
+                  tooltip: 'Pause',
+                  onPressed: () => widget.engine.pause(t.id),
                 ),
-                if (t.status != MobileDownloadStatus.completed &&
-                    t.status != MobileDownloadStatus.cancelled)
-                  IconButton(
-                    icon: const Icon(Icons.cancel_outlined),
-                    tooltip: 'Cancel',
-                    onPressed: () => widget.engine.cancel(t.id),
-                  ),
-                if (t.status == MobileDownloadStatus.completed ||
-                    t.status == MobileDownloadStatus.cancelled ||
-                    t.status == MobileDownloadStatus.failed)
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    tooltip: 'Remove from history',
-                    onPressed: () => widget.engine.remove(t.id),
-                  ),
-              ],
-            ),
-            if (t.errorMessage != null)
-              InkWell(
-                onTap: () {
-                  if (t.errorDetails == null) return;
-                  showDialog<void>(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: const Text('Diagnostics'),
-                      content: SingleChildScrollView(child: SelectableText(t.errorDetails!)),
-                      actions: [
-                        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))
-                      ],
-                    ),
+              if (t.status == MobileDownloadStatus.paused ||
+                  t.status == MobileDownloadStatus.waitingForNetwork)
+                IconButton(
+                  icon: const Icon(Icons.play_arrow),
+                  tooltip: 'Resume',
+                  onPressed: () => widget.engine.resume(t.id),
+                ),
+              if (t.status == MobileDownloadStatus.failed)
+                IconButton(
+                  icon: const Icon(Icons.refresh),
+                  tooltip: 'Retry',
+                  onPressed: () => widget.engine.retry(t.id),
+                ),
+              if (t.status == MobileDownloadStatus.completed && t.openTargetUri != null)
+                IconButton(
+                  icon: const Icon(Icons.open_in_new),
+                  tooltip: 'Open File',
+                  onPressed: () => AndroidBridge.openFile(t.openTargetUri!, t.filename),
+                ),
+              IconButton(
+                icon: const Icon(Icons.link),
+                tooltip: 'Copy Source URL',
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: t.sourceUrl));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Source URL copied')),
                   );
                 },
-                child: Text(
-                  '${t.errorMessage!} (tap for details)',
-                  style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12),
-                ),
               ),
-          ],
-        ),
+              if (t.status != MobileDownloadStatus.completed &&
+                  t.status != MobileDownloadStatus.cancelled)
+                IconButton(
+                  icon: const Icon(Icons.cancel_outlined),
+                  tooltip: 'Cancel',
+                  onPressed: () => widget.engine.cancel(t.id),
+                ),
+              if (t.status == MobileDownloadStatus.completed ||
+                  t.status == MobileDownloadStatus.cancelled ||
+                  t.status == MobileDownloadStatus.failed)
+                IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  tooltip: 'Remove from history',
+                  onPressed: () => widget.engine.remove(t.id),
+                ),
+            ],
+          ),
+          if (t.errorMessage != null)
+            InkWell(
+              onTap: () {
+                if (t.errorDetails == null) return;
+                showDialog<void>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('Diagnostics'),
+                    content: SingleChildScrollView(child: SelectableText(t.errorDetails!)),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))
+                    ],
+                  ),
+                );
+              },
+              child: Text(
+                '${t.errorMessage!} (tap for details)',
+                style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1295,6 +1533,61 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                       DropdownMenuItem(value: ThemeMode.system, child: Text('System')),
                       DropdownMenuItem(value: ThemeMode.light, child: Text('Light')),
                       DropdownMenuItem(value: ThemeMode.dark, child: Text('Dark')),
+                    ],
+                  ),
+                ),
+                SwitchListTile(
+                  title: const Text('Glass effect'),
+                  subtitle: const Text('Translucent frosted panels and navigation bars'),
+                  value: s.glassEffect,
+                  onChanged: (v) {
+                    s.glassEffect = v;
+                    unawaited(widget.engine.saveSettings(s));
+                  },
+                ),
+                SwitchListTile(
+                  title: const Text('Animations'),
+                  subtitle: const Text('Smooth transitions and progress animations'),
+                  value: s.animationsEnabled,
+                  onChanged: (v) {
+                    s.animationsEnabled = v;
+                    unawaited(widget.engine.saveSettings(s));
+                  },
+                ),
+                ListTile(
+                  title: const Text('Custom background'),
+                  subtitle: Text(
+                    s.customBackgroundPath.isNotEmpty
+                        ? (s.customBackgroundLabel.isNotEmpty
+                            ? s.customBackgroundLabel
+                            : 'Custom image selected')
+                        : 'Default ambient backdrop',
+                  ),
+                  trailing: Wrap(
+                    spacing: 4,
+                    children: [
+                      OutlinedButton(
+                        onPressed: () async {
+                          final picked = await AndroidBridge.pickBackgroundImage();
+                          if (picked != null) {
+                            s.customBackgroundPath = picked.path;
+                            s.customBackgroundLabel = picked.label;
+                            await widget.engine.saveSettings(s);
+                          }
+                        },
+                        child: const Text('Choose'),
+                      ),
+                      if (s.customBackgroundPath.isNotEmpty)
+                        IconButton(
+                          icon: const Icon(Icons.clear),
+                          tooltip: 'Reset background',
+                          onPressed: () async {
+                            await AndroidBridge.clearBackgroundImage();
+                            s.customBackgroundPath = '';
+                            s.customBackgroundLabel = '';
+                            await widget.engine.saveSettings(s);
+                          },
+                        ),
                     ],
                   ),
                 ),
@@ -1602,7 +1895,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   ),
                   child: Text(
                     [
-                      'App Version: 1.0.05',
+                      'App Version: 1.0.06',
                       'Android: ${_diagnostics['android_release'] ?? 'Android'} (SDK ${_diagnostics['android_sdk'] ?? '?'})',
                       'CPU ABI: ${_diagnostics['abi'] ?? 'arm64-v8a'}',
                       'Python: ${_diagnostics['python'] ?? '3.12'}',

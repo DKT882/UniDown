@@ -25,6 +25,9 @@ class AppSettings(BaseModel):
 
     # General
     theme: ThemeMode = ThemeMode.SYSTEM
+    glass_effect: bool = True
+    animations_enabled: bool = True
+    custom_background_path: str = ""
     default_download_dir: str = Field(
         default_factory=lambda: str(get_default_download_dir())
     )
@@ -110,6 +113,14 @@ class AppSettings(BaseModel):
     @classmethod
     def validate_cookies_file(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("custom_background_path")
+    @classmethod
+    def validate_custom_background_path(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            return ""
+        return str(Path(cleaned).expanduser())
 
     @field_validator("default_download_dir", "temp_dir")
     @classmethod
