@@ -155,6 +155,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   // Settings tab state
   int _settingsSubTab = 0;
+  bool _checkingUpdates = false;
+  String? _updateStatusError;
   Map<String, dynamic> _diagnostics = {};
   late TextEditingController _proxyController;
   late TextEditingController _templateController;
@@ -577,6 +579,18 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             : null,
         title: const Text('Universal Downloader'),
         actions: [
+          if (widget.engine.latestUpdateInfo?.hasUpdate == true)
+            IconButton(
+              icon: Badge(
+                backgroundColor: Theme.of(context).colorScheme.primary,
+                child: const Icon(Icons.system_update),
+              ),
+              tooltip: 'Update v${widget.engine.latestUpdateInfo!.latestVersion} available',
+              onPressed: () => setState(() {
+                _tabIndex = 2;
+                _settingsSubTab = 0;
+              }),
+            ),
           if (_analysisResult != null && _tabIndex == 0)
             IconButton(
               icon: const Icon(Icons.close),
@@ -1390,9 +1404,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     ].join(' • ');
 
     final s = widget.engine.settings;
-    return _GlassPanel(
-      enabled: s.glassEffect,
-      radius: 16,
+    return RepaintBoundary(
+      child: _GlassPanel(
+        enabled: s.glassEffect,
+        radius: 16,
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       child: Column(
@@ -1495,6 +1510,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             ),
         ],
       ),
+    ),
     );
   }
 
@@ -1671,6 +1687,102 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   onChanged: (v) {
                     s.notificationsEnabled = v;
                     unawaited(widget.engine.saveSettings(s));
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(left: 16),
+                  child: Column(
+                    children: [
+                      SwitchListTile(
+                        title: const Text('Notify on completed downloads'),
+                        value: s.notifyOnComplete,
+                        onChanged: s.notificationsEnabled
+                            ? (v) {
+                                s.notifyOnComplete = v;
+                                unawaited(widget.engine.saveSettings(s));
+                              }
+                            : null,
+                      ),
+                      SwitchListTile(
+                        title: const Text('Notify on failed downloads'),
+                        value: s.notifyOnFailed,
+                        onChanged: s.notificationsEnabled
+                            ? (v) {
+                                s.notifyOnFailed = v;
+                                unawaited(widget.engine.saveSettings(s));
+                              }
+                            : null,
+                      ),
+                    ],
+                  ),
+                ),
+                SwitchListTile(
+                  title: const Text('Check for updates on startup'),
+                  subtitle: const Text('Notify when a new GitHub Release is available'),
+                  value: s.autoCheckUpdates,
+                  onChanged: (v) {
+                    s.autoCheckUpdates = v;
+                    unawaited(widget.engine.saveSettings(s));
+                  },
+                ),
+                Builder(
+                  builder: (context) {
+                    final upd = widget.engine.latestUpdateInfo;
+                    final hasUpdate = upd?.hasUpdate == true;
+                    final releaseUrl = upd?.releaseUrl ?? MobileDownloadEngine.releasesPageUrl;
+                    final String statusText;
+                    if (_checkingUpdates) {
+                      statusText = 'Checking GitHub Releases...';
+                    } else if (_updateStatusError != null) {
+                      statusText = _updateStatusError!;
+                    } else if (hasUpdate) {
+                      statusText =
+                          'Update available: v${upd!.latestVersion} (installed v${MobileDownloadEngine.appVersion})';
+                    } else if (upd != null) {
+                      statusText = 'Up to date (v${MobileDownloadEngine.appVersion})';
+                    } else {
+                      statusText = 'Installed version: v${MobileDownloadEngine.appVersion}';
+                    }
+                    return ListTile(
+                      title: const Text('App Updates'),
+                      subtitle: Text(statusText),
+                      trailing: Wrap(
+                        spacing: 6,
+                        children: [
+                          OutlinedButton(
+                            onPressed: _checkingUpdates
+                                ? null
+                                : () async {
+                                    setState(() {
+                                      _checkingUpdates = true;
+                                      _updateStatusError = null;
+                                    });
+                                    try {
+                                      await widget.engine.checkForUpdates(notifyIfAvailable: false);
+                                    } catch (e) {
+                                      if (mounted) {
+                                        _updateStatusError = 'Update check failed: $e';
+                                      }
+                                    } finally {
+                                      if (mounted) setState(() => _checkingUpdates = false);
+                                    }
+                                  },
+                            child: const Text('Check'),
+                          ),
+                          if (hasUpdate)
+                            FilledButton.icon(
+                              onPressed: () => AndroidBridge.openUrl(releaseUrl),
+                              icon: const Icon(Icons.open_in_new, size: 16),
+                              label: Text('Update v${upd!.latestVersion}'),
+                            )
+                          else
+                            OutlinedButton(
+                              onPressed: () => AndroidBridge.openUrl(releaseUrl),
+                              child: const Text('Releases'),
+                            ),
+                        ],
+                      ),
+                    );
                   },
                 ),
               ],
@@ -1895,7 +2007,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   ),
                   child: Text(
                     [
-                      'App Version: 1.0.06',
+                      'App Version: ${MobileDownloadEngine.appVersion}',
                       'Android: ${_diagnostics['android_release'] ?? 'Android'} (SDK ${_diagnostics['android_sdk'] ?? '?'})',
                       'CPU ABI: ${_diagnostics['abi'] ?? 'arm64-v8a'}',
                       'Python: ${_diagnostics['python'] ?? '3.12'}',

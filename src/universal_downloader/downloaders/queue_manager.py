@@ -41,6 +41,7 @@ from universal_downloader.downloaders.retry_manager import RetryManager
 from universal_downloader.models.download import DownloadTask
 from universal_downloader.services.cleanup_service import CleanupService
 from universal_downloader.services.network_service import NetworkService
+from universal_downloader.services.notification_service import NotificationService
 from universal_downloader.utils.file_utils import resolve_duplicate_path
 from universal_downloader.utils.logging import get_logger
 
@@ -72,6 +73,7 @@ class QueueManager:
         network_service: NetworkService,
         cleanup_service: CleanupService,
         post_processor: PostProcessor | None = None,
+        notification_service: NotificationService | None = None,
     ) -> None:
         self._repo = repo
         self._config = config
@@ -83,6 +85,7 @@ class QueueManager:
         self._network_service = network_service
         self._cleanup_service = cleanup_service
         self._post_processor = post_processor
+        self._notification_service = notification_service
 
         self._tasks: dict[str, DownloadTask] = {}
         self._task_locks: dict[str, asyncio.Lock] = {}
@@ -405,14 +408,18 @@ class QueueManager:
                         self._transition(task, DownloadStatus.COMPLETED, note=completion_note)
                         self._cleanup_service.cleanup_task_temp(task)
 
-                    if self._config.settings.desktop_notifications:
-                        self._event_bus.publish(
-                            NotificationEvent(
-                                title="Download Complete",
-                                message=task.filename,
-                                level="success",
+                    if self._notification_service is not None:
+                        self._notification_service.notify_completed(task.filename)
+                    else:
+                        s = self._config.settings
+                        if s.desktop_notifications and s.notify_on_complete:
+                            self._event_bus.publish(
+                                NotificationEvent(
+                                    title="Download Complete",
+                                    message=task.filename,
+                                    level="success",
+                                )
                             )
-                        )
                     return
 
                 except DownloadPausedError:
@@ -546,14 +553,18 @@ class QueueManager:
             task.error_message = exc.user_message
             task.error_details = exc.details
             self._transition(task, DownloadStatus.FAILED, note=exc.user_message)
-        if self._config.settings.desktop_notifications:
-            self._event_bus.publish(
-                NotificationEvent(
-                    title="Download Failed",
-                    message=f"{task.title}: {exc.user_message}",
-                    level="error",
+        if self._notification_service is not None:
+            self._notification_service.notify_failed(task.title, exc.user_message)
+        else:
+            s = self._config.settings
+            if s.desktop_notifications and s.notify_on_failed:
+                self._event_bus.publish(
+                    NotificationEvent(
+                        title="Download Failed",
+                        message=f"{task.title}: {exc.user_message}",
+                        level="error",
+                    )
                 )
-            )
 
     def _finalize_cancellation(self, task: DownloadTask) -> None:
         task.speed_bps = 0.0

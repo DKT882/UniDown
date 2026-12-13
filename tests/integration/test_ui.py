@@ -457,3 +457,89 @@ def test_glass_effect_animations_and_custom_background_toggles(qtbot, ui_window,
     assert window._root_backdrop._cached_pixmap is None
     window.show_screen("home")
     assert window.stack.currentWidget() is window.home_screen
+
+
+@pytest.mark.asyncio
+async def test_notification_toggles_and_update_checker(ui_window, tmp_db) -> None:
+    import json
+
+    from tests.fixtures.http_server import LocalTestHttpServer, ServerRoute
+
+    from universal_downloader.core.events import NotificationEvent
+    from universal_downloader.services.notification_service import NotificationService
+    from universal_downloader.services.update_service import check_for_updates, is_newer_version
+
+    window, controller, _queue = ui_window
+    settings_screen = window.settings_screen
+
+    # Granular completion/failure notification toggles
+    received: list[tuple[str, str, str]] = []
+    bus = EventBus()
+    cfg = ConfigManager(SettingsRepository(tmp_db), bus)
+    notif_svc = NotificationService(cfg, bus)
+    bus.subscribe(
+        NotificationEvent,
+        lambda ev: received.append((ev.title, ev.message, ev.level)),
+    )
+
+    # 1. Both on -> both fire
+    cfg.update(
+        cfg.settings.model_copy(
+            update={
+                "desktop_notifications": True,
+                "notify_on_complete": True,
+                "notify_on_failed": True,
+            }
+        )
+    )
+    notif_svc.notify_completed("video.mp4")
+    notif_svc.notify_failed("clip", "network error")
+    assert len(received) == 2
+
+    # 2. Only failed enabled -> complete suppressed, failed fires
+    received.clear()
+    cfg.update(
+        cfg.settings.model_copy(update={"notify_on_complete": False, "notify_on_failed": True})
+    )
+    notif_svc.notify_completed("video.mp4")
+    notif_svc.notify_failed("clip", "network error")
+    assert len(received) == 1
+    assert received[0][0] == "Download Failed"
+
+    # Settings UI toggles save cleanly
+    settings_screen.notifications_chk.setChecked(True)
+    settings_screen.notify_complete_chk.setChecked(False)
+    settings_screen.notify_failed_chk.setChecked(True)
+    settings_screen._save()
+    assert controller.config.settings.notify_on_complete is False
+    assert controller.config.settings.notify_on_failed is True
+
+    # GitHub Releases update checker against local HTTP test server
+    assert is_newer_version("v1.0.08", "1.0.07") is True
+    assert is_newer_version("1.0.7", "1.0.07") is False
+    server = LocalTestHttpServer()
+    await server.start()
+    try:
+        api_url = server.add_route(
+            "/repos/DKT882/UniDown/releases/latest",
+            ServerRoute(
+                content=json.dumps(
+                    {
+                        "tag_name": "v9.9.99",
+                        "name": "UniDown v9.9.99",
+                        "html_url": "https://github.com/DKT882/UniDown/releases/tag/v9.9.99",
+                    }
+                ).encode(),
+                content_type="application/json",
+            ),
+        )
+        info = await check_for_updates(api_url=api_url, current_version="1.0.07")
+        assert info.has_update is True
+        assert info.latest_version == "9.9.99"
+
+        settings_screen._on_update_checked(info)
+        window._on_update_available(info)
+        assert "v9.9.99" in settings_screen.open_update_btn.text()
+        assert "v9.9.99" in window.update_nav_btn.text()
+    finally:
+        await server.stop()

@@ -3,6 +3,7 @@
 import contextlib
 import sys
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from universal_downloader.core.async_runtime import AsyncRuntime
@@ -68,6 +69,7 @@ class ApplicationContext:
             network_service=self.network_service,
             cleanup_service=self.cleanup_service,
             post_processor=self.conversion_service.process_download,
+            notification_service=self.notification_service,
         )
         self.download_service = DownloadService(self.queue_manager, self.config)
 
@@ -111,6 +113,9 @@ def run_gui(argv: list[str] | None = None) -> int:
         window.showMinimized()
     else:
         window.show()
+
+    if ctx.config.settings.auto_check_updates:
+        QTimer.singleShot(2500, lambda: controller.check_for_updates(user_initiated=False))
 
     try:
         return qt_app.exec()

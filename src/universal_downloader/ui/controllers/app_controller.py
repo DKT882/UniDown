@@ -1,5 +1,6 @@
 """Thread-safe Qt controller bridging AsyncRuntime, services, and PySide6 screens."""
 
+import contextlib
 from collections import OrderedDict
 from concurrent.futures import Future
 from pathlib import Path
@@ -28,6 +29,7 @@ from universal_downloader.models.settings import AppSettings
 from universal_downloader.services.analysis_service import AnalysisService
 from universal_downloader.services.cleanup_service import CleanupService
 from universal_downloader.services.download_service import DownloadService
+from universal_downloader.services.update_service import UpdateInfo, check_for_updates
 from universal_downloader.utils.logging import get_logger
 
 logger = get_logger("ui.controller")
@@ -50,6 +52,8 @@ class AppController(QObject):
     thumbnail_loaded = Signal(str, QByteArray)
     downloads_enqueued = Signal(int)
     operation_error = Signal(str, str)
+    update_check_finished = Signal(object)  # UpdateInfo
+    update_check_failed = Signal(str)
 
     def __init__(
         self,
@@ -73,6 +77,10 @@ class AppController(QObject):
         self._current_analysis_url: str | None = None
         self._thumb_cache: OrderedDict[str, QByteArray] = OrderedDict()
         self._inflight_thumbs: set[str] = set()
+        self._thumb_client: httpx.AsyncClient | None = None
+        self._thumb_client_proxy: str = ""
+        self._checking_updates = False
+        self._latest_update_info: UpdateInfo | None = None
         self._unsubs = [
             event_bus.subscribe(TaskAddedEvent, lambda e: self.task_added.emit(e.task_id)),
             event_bus.subscribe(TaskUpdatedEvent, lambda e: self.task_updated.emit(e)),
@@ -254,17 +262,21 @@ class AppController(QObject):
 
         async def _fetch() -> bytes | None:
             proxy = self._config.settings.proxy_url
-            kwargs: dict[str, Any] = {
-                "follow_redirects": True,
-                "timeout": httpx.Timeout(10.0),
-                "verify": True,
-            }
-            if proxy:
-                kwargs["proxy"] = proxy
-            async with httpx.AsyncClient(**kwargs) as client:
-                resp = await client.get(url)
-                if resp.status_code == 200 and len(resp.content) <= 5 * 1024 * 1024:
-                    return resp.content
+            if self._thumb_client is None or self._thumb_client_proxy != proxy:
+                if self._thumb_client is not None:
+                    await self._thumb_client.aclose()
+                kwargs: dict[str, Any] = {
+                    "follow_redirects": True,
+                    "timeout": httpx.Timeout(10.0),
+                    "verify": True,
+                }
+                if proxy:
+                    kwargs["proxy"] = proxy
+                self._thumb_client = httpx.AsyncClient(**kwargs)
+                self._thumb_client_proxy = proxy
+            resp = await self._thumb_client.get(url)
+            if resp.status_code == 200 and len(resp.content) <= 5 * 1024 * 1024:
+                return resp.content
             return None
 
         fut = self._runtime.submit(_fetch())
@@ -286,7 +298,45 @@ class AppController(QObject):
         fut.add_done_callback(_done)
         return None
 
+    @property
+    def latest_update_info(self) -> UpdateInfo | None:
+        return self._latest_update_info
+
+    def check_for_updates(self, *, user_initiated: bool = False) -> None:
+        """Asynchronously check GitHub Releases for a newer application version."""
+        if self._checking_updates:
+            return
+        self._checking_updates = True
+        proxy = self._config.settings.proxy_url
+        fut = self._runtime.submit(check_for_updates(proxy_url=proxy))
+
+        def _done(f: Future[UpdateInfo]) -> None:
+            self._checking_updates = False
+            try:
+                info = f.result()
+            except Exception as exc:
+                if user_initiated:
+                    self.update_check_failed.emit(f"Could not check for updates: {exc}")
+                return
+            self._latest_update_info = info
+            self.update_check_finished.emit(info)
+            if info.has_update and self._config.settings.desktop_notifications:
+                self.notification_received.emit(
+                    "Update Available",
+                    f"UniDown v{info.latest_version} is available! Open Settings to update.",
+                    "info",
+                )
+
+        fut.add_done_callback(_done)
+
     def dispose(self) -> None:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        self._thumb_cache.clear()
+        self._inflight_thumbs.clear()
+        if self._thumb_client is not None:
+            client = self._thumb_client
+            self._thumb_client = None
+            with contextlib.suppress(Exception):
+                self._runtime.submit(client.aclose())

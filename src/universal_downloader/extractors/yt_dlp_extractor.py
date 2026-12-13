@@ -30,19 +30,20 @@ class YtDlpExtractor(BaseExtractor):
     priority = 100
 
     def __init__(self) -> None:
-        self._ie_cache = None
+        self._ie_cache: tuple[Any, ...] | None = None
 
     def can_handle(self, url: str) -> bool:
         """Return True if a non-generic yt-dlp extractor recognizes this URL."""
         try:
-            for ie in yt_dlp.extractor.gen_extractors():
-                if getattr(ie, "IE_NAME", "") == "generic":
-                    continue
-                if ie.suitable(url):
-                    return True
+            if self._ie_cache is None:
+                self._ie_cache = tuple(
+                    ie
+                    for ie in yt_dlp.extractor.gen_extractors()
+                    if getattr(ie, "IE_NAME", "") != "generic"
+                )
+            return any(ie.suitable(url) for ie in self._ie_cache)
         except Exception:
             return False
-        return False
 
     async def analyze(
         self,

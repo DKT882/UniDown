@@ -209,6 +209,9 @@ class MobileSettings {
   String duplicatePolicy; // rename | skip | ask
   bool clipboardMonitoring;
   bool notificationsEnabled;
+  bool notifyOnComplete;
+  bool notifyOnFailed;
+  bool autoCheckUpdates;
 
   // Downloads
   int maxConcurrentDownloads;
@@ -242,6 +245,9 @@ class MobileSettings {
     this.duplicatePolicy = 'rename',
     this.clipboardMonitoring = false,
     this.notificationsEnabled = true,
+    this.notifyOnComplete = true,
+    this.notifyOnFailed = true,
+    this.autoCheckUpdates = true,
     this.maxConcurrentDownloads = 2,
     this.chunksPerDownload = 4,
     this.speedLimitKbps = 0,
@@ -276,6 +282,9 @@ class MobileSettings {
         'duplicatePolicy': duplicatePolicy,
         'clipboardMonitoring': clipboardMonitoring,
         'notificationsEnabled': notificationsEnabled,
+        'notifyOnComplete': notifyOnComplete,
+        'notifyOnFailed': notifyOnFailed,
+        'autoCheckUpdates': autoCheckUpdates,
         'maxConcurrentDownloads': maxConcurrentDownloads,
         'chunksPerDownload': chunksPerDownload,
         'speedLimitKbps': speedLimitKbps,
@@ -312,6 +321,9 @@ class MobileSettings {
       duplicatePolicy: (j['duplicatePolicy'] ?? 'rename').toString(),
       clipboardMonitoring: j['clipboardMonitoring'] == true,
       notificationsEnabled: j['notificationsEnabled'] != false,
+      notifyOnComplete: j['notifyOnComplete'] != false,
+      notifyOnFailed: j['notifyOnFailed'] != false,
+      autoCheckUpdates: j['autoCheckUpdates'] != false,
       maxConcurrentDownloads: (j['maxConcurrentDownloads'] as num?)?.toInt().clamp(1, 8) ?? 2,
       chunksPerDownload: [1, 2, 4, 8, 16].contains(j['chunksPerDownload'])
           ? (j['chunksPerDownload'] as int)
@@ -451,4 +463,18 @@ class MobileDownloadTask {
       errorDetails: j['errorDetails']?.toString(),
     );
   }
+}
+
+class MobileUpdateInfo {
+  final String currentVersion;
+  final String latestVersion;
+  final String releaseUrl;
+  final bool hasUpdate;
+
+  const MobileUpdateInfo({
+    required this.currentVersion,
+    required this.latestVersion,
+    required this.releaseUrl,
+    required this.hasUpdate,
+  });
 }

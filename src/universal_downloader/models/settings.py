@@ -34,6 +34,9 @@ class AppSettings(BaseModel):
     auto_categorize: bool = True
     clipboard_monitoring: bool = False
     desktop_notifications: bool = True
+    notify_on_complete: bool = True
+    notify_on_failed: bool = True
+    auto_check_updates: bool = True
     start_minimized: bool = False
     minimize_to_tray: bool = False
     filename_template: str = "{title}"

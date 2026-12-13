@@ -20,3 +20,13 @@ class NotificationService:
         logger.debug("Notification [%s]: %s - %s", level, title, message)
         self._event_bus.publish(NotificationEvent(title=title, message=message, level=level))
 
+    def notify_completed(self, filename: str) -> None:
+        s = self._config.settings
+        if s.desktop_notifications and s.notify_on_complete:
+            self.notify("Download Complete", filename, level="success")
+
+    def notify_failed(self, title: str, reason: str) -> None:
+        s = self._config.settings
+        if s.desktop_notifications and s.notify_on_failed:
+            self.notify("Download Failed", f"{title}: {reason}", level="error")
+

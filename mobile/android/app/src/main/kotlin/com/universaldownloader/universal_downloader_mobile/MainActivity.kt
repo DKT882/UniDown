@@ -1,11 +1,13 @@
 package com.universaldownloader.universal_downloader_mobile
 
+import android.Manifest
 import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -59,6 +61,11 @@ class MainActivity : FlutterActivity() {
             Python.start(AndroidPlatform(applicationContext))
         }
         ensureNotificationChannel()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4094)
+            }
+        }
         initialSharedUrl = extractUrlFromIntent(intent)
     }
 
@@ -255,6 +262,20 @@ class MainActivity : FlutterActivity() {
                         val filename = call.argument<String>("filename") ?: ""
                         val opened = openDownloadedFile(uriOrPath, filename)
                         result.success(opened)
+                    }
+
+                    "openUrl" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        val ok = try {
+                            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(viewIntent)
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                        result.success(ok)
                     }
 
                     "showNotification" -> {

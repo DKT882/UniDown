@@ -62,8 +62,8 @@ class PlaylistItemModel(QAbstractListModel):
         self._thumbs.clear()
         self.endResetModel()
 
-    def rowCount(self, parent: QModelIndex | QPersistentModelIndex = QModelIndex()) -> int:
-        if parent.isValid():
+    def rowCount(self, parent: QModelIndex | QPersistentModelIndex | None = None) -> int:
+        if parent is not None and parent.isValid():
             return 0
         return len(self._items)
 

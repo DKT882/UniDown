@@ -25,6 +25,9 @@ void main() {
       'animationsEnabled': false,
       'customBackgroundPath': '/tmp/bg.jpg',
       'customBackgroundLabel': 'bg.jpg',
+      'notifyOnComplete': false,
+      'notifyOnFailed': true,
+      'autoCheckUpdates': false,
       'chunksPerDownload': 8,
       'maxConcurrentDownloads': 3,
       'speedLimitKbps': 512,
@@ -34,9 +37,16 @@ void main() {
     expect(settings.animationsEnabled, isFalse);
     expect(settings.customBackgroundPath, '/tmp/bg.jpg');
     expect(settings.customBackgroundLabel, 'bg.jpg');
+    expect(settings.notifyOnComplete, isFalse);
+    expect(settings.notifyOnFailed, isTrue);
+    expect(settings.autoCheckUpdates, isFalse);
     expect(settings.chunksPerDownload, 8);
     expect(settings.maxConcurrentDownloads, 3);
     expect(settings.speedLimitKbps, 512);
+
+    expect(MobileDownloadEngine.isNewerVersion('v1.0.08', '1.0.07'), isTrue);
+    expect(MobileDownloadEngine.isNewerVersion('1.0.7', '1.0.07'), isFalse);
+    expect(MobileDownloadEngine.isNewerVersion('v1.0.06', '1.0.07'), isFalse);
 
     final fmt = MobileFormatOption.fromJson({
       'format_id': '137+140',

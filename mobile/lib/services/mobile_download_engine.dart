@@ -36,7 +36,13 @@ class _TokenBucket {
 
 /// Persistent multi-connection download engine with network recovery, speed limits, and MediaMuxer merging.
 class MobileDownloadEngine {
+  static const String appVersion = '1.0.07';
+  static const String latestReleaseApiUrl =
+      'https://api.github.com/repos/DKT882/UniDown/releases/latest';
+  static const String releasesPageUrl = 'https://github.com/DKT882/UniDown/releases/latest';
+
   MobileSettings settings = MobileSettings();
+  MobileUpdateInfo? latestUpdateInfo;
 
   final List<MobileDownloadTask> tasks = [];
   final Map<String, bool> _cancelFlags = {};
@@ -59,7 +65,76 @@ class MobileDownloadEngine {
       await _loadTasksAndRecover();
       _notify();
       _schedule();
+      if (settings.autoCheckUpdates) {
+        unawaited(
+          checkForUpdates(notifyIfAvailable: true).catchError(
+            (_) => const MobileUpdateInfo(
+              currentVersion: appVersion,
+              latestVersion: appVersion,
+              releaseUrl: releasesPageUrl,
+              hasUpdate: false,
+            ),
+          ),
+        );
+      }
     } catch (_) {}
+  }
+
+  static List<int> parseVersionParts(String raw) {
+    final matches = RegExp(r'\d+').allMatches(raw);
+    final parts = matches.map((m) => int.tryParse(m.group(0) ?? '0') ?? 0).toList();
+    return parts.isEmpty ? [0] : parts;
+  }
+
+  static bool isNewerVersion(String latest, String current) {
+    final l = parseVersionParts(latest);
+    final c = parseVersionParts(current);
+    final width = max(l.length, c.length);
+    for (var i = 0; i < width; i++) {
+      final lv = i < l.length ? l[i] : 0;
+      final cv = i < c.length ? c[i] : 0;
+      if (lv != cv) return lv > cv;
+    }
+    return false;
+  }
+
+  Future<MobileUpdateInfo> checkForUpdates({bool notifyIfAvailable = false}) async {
+    final client = _buildHttpClient();
+    try {
+      final req = await client.getUrl(Uri.parse(latestReleaseApiUrl));
+      req.headers.set(HttpHeaders.userAgentHeader, 'UniversalDownloader/$appVersion');
+      req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
+      final resp = await req.close();
+      final body = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw Exception('GitHub returned HTTP ${resp.statusCode}');
+      }
+      final json = jsonDecode(body) as Map<String, dynamic>;
+      final rawTag = (json['tag_name'] ?? '').toString().trim();
+      final latest = rawTag.replaceFirst(RegExp(r'^[vV]'), '');
+      final relUrl = (json['html_url'] ?? releasesPageUrl).toString();
+      final resolvedLatest = latest.isNotEmpty ? latest : appVersion;
+      final hasUpdate = isNewerVersion(resolvedLatest, appVersion);
+      final info = MobileUpdateInfo(
+        currentVersion: appVersion,
+        latestVersion: resolvedLatest,
+        releaseUrl: relUrl,
+        hasUpdate: hasUpdate,
+      );
+      latestUpdateInfo = info;
+      _notify();
+      if (hasUpdate && notifyIfAvailable && settings.notificationsEnabled) {
+        unawaited(
+          AndroidBridge.showNotification(
+            'Update Available',
+            'UniDown v$resolvedLatest is ready to download in Settings.',
+          ),
+        );
+      }
+      return info;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<void> _loadSettings() async {
@@ -494,10 +569,18 @@ class MobileDownloadEngine {
   }
 
   void clearFinished() {
-    tasks.removeWhere((t) =>
-        t.status == MobileDownloadStatus.completed ||
-        t.status == MobileDownloadStatus.cancelled ||
-        t.status == MobileDownloadStatus.failed);
+    final removedIds = tasks
+        .where((t) =>
+            t.status == MobileDownloadStatus.completed ||
+            t.status == MobileDownloadStatus.cancelled ||
+            t.status == MobileDownloadStatus.failed)
+        .map((t) => t.id)
+        .toList();
+    tasks.removeWhere((t) => removedIds.contains(t.id));
+    for (final id in removedIds) {
+      _cancelFlags.remove(id);
+      _pauseFlags.remove(id);
+    }
     unawaited(_persistTasks());
     _notify();
   }
@@ -505,6 +588,8 @@ class MobileDownloadEngine {
   void remove(String id) {
     cancel(id);
     tasks.removeWhere((t) => t.id == id);
+    _cancelFlags.remove(id);
+    _pauseFlags.remove(id);
     unawaited(_persistTasks());
     _notify();
   }
@@ -568,10 +653,13 @@ class MobileDownloadEngine {
           final vFile = File('${taskDir.path}/video_track.$ext');
           final aFile = File('${taskDir.path}/audio_track.$ext');
 
-          final vProbe =
-              await _probeLengthAndRange(client, Uri.parse(task.downloadUrl), task.httpHeaders);
-          final aProbe = await _probeLengthAndRange(
-              client, Uri.parse(task.audioDownloadUrl!), task.audioHttpHeaders);
+          final probes = await Future.wait([
+            _probeLengthAndRange(client, Uri.parse(task.downloadUrl), task.httpHeaders),
+            _probeLengthAndRange(
+                client, Uri.parse(task.audioDownloadUrl!), task.audioHttpHeaders),
+          ]);
+          final vProbe = probes[0];
+          final aProbe = probes[1];
           final knownCombined = (vProbe.$1 != null && aProbe.$1 != null)
               ? (vProbe.$1! + aProbe.$1!)
               : task.totalBytes;
@@ -589,6 +677,7 @@ class MobileDownloadEngine {
             baseDownloaded: 0,
             combinedTotalOverride: knownCombined,
             limiter: limiter,
+            preProbed: vProbe,
           );
 
           final vSize = vFile.existsSync() ? vFile.lengthSync() : 0;
@@ -604,6 +693,7 @@ class MobileDownloadEngine {
             baseDownloaded: vSize,
             combinedTotalOverride: knownCombined,
             limiter: limiter,
+            preProbed: aProbe,
           );
 
           if (_cancelFlags[task.id] == true) throw _CancelSignal();
@@ -644,7 +734,7 @@ class MobileDownloadEngine {
         task.etaSeconds = 0;
         if (task.totalBytes != null) task.downloadedBytes = task.totalBytes!;
         if (taskDir.existsSync()) taskDir.deleteSync(recursive: true);
-        if (settings.notificationsEnabled) {
+        if (settings.notificationsEnabled && settings.notifyOnComplete) {
           unawaited(AndroidBridge.showNotification('Download Complete', task.filename));
         }
         break;
@@ -671,6 +761,9 @@ class MobileDownloadEngine {
           task.errorMessage = 'Network connection lost.';
           task.errorDetails = e.toString();
           task.statusNote = 'Network error';
+          if (settings.notificationsEnabled && settings.notifyOnFailed) {
+            unawaited(AndroidBridge.showNotification('Download Failed', task.filename));
+          }
           break;
         }
         task.status = MobileDownloadStatus.waitingForNetwork;
@@ -708,7 +801,7 @@ class MobileDownloadEngine {
         task.errorMessage = e.toString().replaceFirst('Exception: ', '');
         task.errorDetails = e.toString();
         task.statusNote = 'Failed';
-        if (settings.notificationsEnabled) {
+        if (settings.notificationsEnabled && settings.notifyOnFailed) {
           unawaited(AndroidBridge.showNotification('Download Failed', task.filename));
         }
         break;
@@ -746,13 +839,14 @@ class MobileDownloadEngine {
     required int baseDownloaded,
     required int? combinedTotalOverride,
     required _TokenBucket? limiter,
+    (int?, bool)? preProbed,
   }) async {
     if (outputFile.existsSync() && outputFile.lengthSync() > 0) {
       return;
     }
     if (!workDir.existsSync()) workDir.createSync(recursive: true);
 
-    final probe = await _probeLengthAndRange(client, uri, headers);
+    final probe = preProbed ?? await _probeLengthAndRange(client, uri, headers);
     final streamTotal = probe.$1;
     final supportsRange = probe.$2;
     if (combinedTotalOverride == null && streamTotal != null) {
@@ -876,7 +970,7 @@ class MobileDownloadEngine {
 
     void updateMetrics({bool force = false}) {
       final now = DateTime.now();
-      if (!force && now.difference(lastEmit).inMilliseconds < 120) return;
+      if (!force && now.difference(lastEmit).inMilliseconds < 200) return;
       lastEmit = now;
       final dl = chunkProgress.fold(0, (a, b) => a + b);
       final secs = max(0.05, now.difference(startedAt).inMilliseconds / 1000.0);
@@ -992,7 +1086,7 @@ class MobileDownloadEngine {
         sink.add(bytes);
         written += bytes.length;
         final now = DateTime.now();
-        if (now.difference(lastEmit).inMilliseconds >= 120) {
+        if (now.difference(lastEmit).inMilliseconds >= 200) {
           lastEmit = now;
           final secs = max(0.05, now.difference(startedAt).inMilliseconds / 1000.0);
           final speed = (written - offset) / secs;

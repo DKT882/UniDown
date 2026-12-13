@@ -4,7 +4,8 @@ import sys
 from importlib import metadata
 
 from pydantic import ValidationError
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -26,14 +27,17 @@ from PySide6.QtWidgets import (
 
 from universal_downloader.core.constants import (
     ALLOWED_CHUNK_COUNTS,
+    APP_VERSION,
     AUDIO_BITRATES,
     AUDIO_FORMATS,
+    GITHUB_RELEASES_PAGE_URL,
     VIDEO_RESOLUTIONS,
     DuplicatePolicy,
     FallbackPreference,
     ThemeMode,
 )
 from universal_downloader.models.settings import AppSettings
+from universal_downloader.services.update_service import UpdateInfo
 from universal_downloader.ui.controllers.app_controller import AppController
 from universal_downloader.ui.themes.theme import apply_theme
 from universal_downloader.utils.logging import setup_logging
@@ -85,8 +89,13 @@ class SettingsScreen(QWidget):
 
         self.reset_btn.clicked.connect(self._reset_defaults)
         self.save_btn.clicked.connect(self._save)
+        self._controller.update_check_finished.connect(self._on_update_checked)
+        self._controller.update_check_failed.connect(self._on_update_check_failed)
+        self._release_url = GITHUB_RELEASES_PAGE_URL
 
         self.load_from_config()
+        if self._controller.latest_update_info is not None:
+            self._on_update_checked(self._controller.latest_update_info)
 
     def _build_general_tab(self) -> None:
         form = QFormLayout(self.general_tab)
@@ -119,8 +128,25 @@ class SettingsScreen(QWidget):
 
         self.clipboard_chk = QCheckBox("Monitor clipboard automatically (off by default)")
         self.notifications_chk = QCheckBox("Show desktop notifications")
+        self.notify_complete_chk = QCheckBox("Notify when download completes")
+        self.notify_failed_chk = QCheckBox("Notify when download fails")
+        self.notifications_chk.toggled.connect(self._sync_notification_toggles)
+        self.auto_updates_chk = QCheckBox("Check for app updates automatically on startup")
         self.start_minimized_chk = QCheckBox("Start application minimized")
         self.minimize_tray_chk = QCheckBox("Minimize to system tray")
+
+        update_row = QHBoxLayout()
+        self.update_status_lbl = QLabel(f"Current version: v{APP_VERSION}")
+        self.update_status_lbl.setProperty("class", "MutedText")
+        self.check_updates_btn = QPushButton("Check for Updates")
+        self.check_updates_btn.setProperty("class", "SecondaryButton")
+        self.check_updates_btn.clicked.connect(self._on_check_updates)
+        self.open_update_btn = QPushButton("Open Releases")
+        self.open_update_btn.setProperty("class", "SecondaryButton")
+        self.open_update_btn.clicked.connect(self._open_release_page)
+        update_row.addWidget(self.update_status_lbl, 1)
+        update_row.addWidget(self.check_updates_btn)
+        update_row.addWidget(self.open_update_btn)
 
         self.glass_effect_chk = QCheckBox("Enable glass effect (translucent frosted panels)")
         self.animations_chk = QCheckBox("Enable UI animations (smooth transitions & fades)")
@@ -148,6 +174,10 @@ class SettingsScreen(QWidget):
         form.addRow("", self.playlist_folders_chk)
         form.addRow("", self.clipboard_chk)
         form.addRow("", self.notifications_chk)
+        form.addRow("", self.notify_complete_chk)
+        form.addRow("", self.notify_failed_chk)
+        form.addRow("", self.auto_updates_chk)
+        form.addRow("App updates:", update_row)
         form.addRow("", self.start_minimized_chk)
         form.addRow("", self.minimize_tray_chk)
 
@@ -288,6 +318,10 @@ class SettingsScreen(QWidget):
         )
         self.clipboard_chk.setChecked(s.clipboard_monitoring)
         self.notifications_chk.setChecked(s.desktop_notifications)
+        self.notify_complete_chk.setChecked(s.notify_on_complete)
+        self.notify_failed_chk.setChecked(s.notify_on_failed)
+        self._sync_notification_toggles(s.desktop_notifications)
+        self.auto_updates_chk.setChecked(s.auto_check_updates)
         self.start_minimized_chk.setChecked(s.start_minimized)
         self.minimize_tray_chk.setChecked(s.minimize_to_tray)
 
@@ -376,6 +410,43 @@ class SettingsScreen(QWidget):
         if chosen:
             self.custom_bg_edit.setText(chosen)
 
+    def _sync_notification_toggles(self, enabled: bool) -> None:
+        self.notify_complete_chk.setEnabled(enabled)
+        self.notify_failed_chk.setEnabled(enabled)
+
+    def _on_check_updates(self) -> None:
+        self.check_updates_btn.setEnabled(False)
+        self.update_status_lbl.setText("Checking GitHub Releases for updates...")
+        self._controller.check_for_updates(user_initiated=True)
+
+    def _on_update_checked(self, info: UpdateInfo) -> None:
+        self.check_updates_btn.setEnabled(True)
+        self._release_url = info.release_url or GITHUB_RELEASES_PAGE_URL
+        if info.has_update:
+            self.update_status_lbl.setProperty("class", "SuccessText")
+            self.update_status_lbl.setText(
+                f"Update available: v{info.latest_version} (current v{info.current_version})"
+            )
+            self.open_update_btn.setText(f"Update to v{info.latest_version}")
+            self.open_update_btn.setProperty("class", "PrimaryButton")
+        else:
+            self.update_status_lbl.setProperty("class", "MutedText")
+            self.update_status_lbl.setText(
+                f"Up to date (current v{info.current_version})"
+            )
+            self.open_update_btn.setText("Open Releases")
+            self.open_update_btn.setProperty("class", "SecondaryButton")
+        for w in (self.update_status_lbl, self.open_update_btn):
+            w.style().unpolish(w)
+            w.style().polish(w)
+
+    def _on_update_check_failed(self, msg: str) -> None:
+        self.check_updates_btn.setEnabled(True)
+        self.update_status_lbl.setText(msg)
+
+    def _open_release_page(self) -> None:
+        QDesktopServices.openUrl(QUrl(self._release_url or GITHUB_RELEASES_PAGE_URL))
+
     def _clear_cache(self) -> None:
         removed = self._controller.clear_unused_cache()
         self.status_label.setText(f"Cleared {removed} unused temporary folder(s).")
@@ -408,6 +479,9 @@ class SettingsScreen(QWidget):
                 duplicate_policy=self.duplicate_combo.currentData(),
                 clipboard_monitoring=self.clipboard_chk.isChecked(),
                 desktop_notifications=self.notifications_chk.isChecked(),
+                notify_on_complete=self.notify_complete_chk.isChecked(),
+                notify_on_failed=self.notify_failed_chk.isChecked(),
+                auto_check_updates=self.auto_updates_chk.isChecked(),
                 start_minimized=self.start_minimized_chk.isChecked(),
                 minimize_to_tray=self.minimize_tray_chk.isChecked(),
                 max_concurrent_downloads=self.max_concurrent_spin.value(),

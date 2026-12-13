@@ -453,17 +453,27 @@ def _normalize_ytdlp_media(url, info, platform):
     }
 
 
+_SPECIFIC_EXTRACTORS = None
+
+
+def _has_specific_ytdlp_extractor(url):
+    global _SPECIFIC_EXTRACTORS
+    if _SPECIFIC_EXTRACTORS is None:
+        import yt_dlp
+
+        _SPECIFIC_EXTRACTORS = tuple(
+            ie
+            for ie in yt_dlp.extractor.gen_extractors()
+            if getattr(ie, "IE_NAME", "") != "generic"
+        )
+    return any(ie.suitable(url) for ie in _SPECIFIC_EXTRACTORS)
+
+
 def _try_ytdlp(url, proxy_url="", timeout=20.0, *, allow_generic=False, cookies_path=""):
     import yt_dlp
 
-    if not allow_generic:
-        has_specific = False
-        for ie in yt_dlp.extractor.gen_extractors():
-            if getattr(ie, "IE_NAME", "") != "generic" and ie.suitable(url):
-                has_specific = True
-                break
-        if not has_specific:
-            return None
+    if not allow_generic and not _has_specific_ytdlp_extractor(url):
+        return None
 
     is_instagram = "instagram.com" in urlparse(url).netloc.lower()
     captured_errors = []

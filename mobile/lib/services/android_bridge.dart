@@ -134,6 +134,11 @@ class AndroidBridge {
     return ok == true;
   }
 
+  static Future<bool> openUrl(String url) async {
+    final ok = await _method.invokeMethod<bool>('openUrl', {'url': url});
+    return ok == true;
+  }
+
   static Future<void> showNotification(String title, String message) async {
     try {
       await _method.invokeMethod('showNotification', {'title': title, 'message': message});

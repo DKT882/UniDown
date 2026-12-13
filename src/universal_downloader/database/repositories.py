@@ -79,11 +79,10 @@ class DownloadRepository:
     def update_queue_orders(self, ordered_ids: list[str]) -> None:
         now = datetime.now(UTC).isoformat()
         with self._db.transaction() as conn:
-            for index, task_id in enumerate(ordered_ids, start=1):
-                conn.execute(
-                    "UPDATE download_tasks SET queue_order = ?, updated_at = ? WHERE id = ?;",
-                    (index, now, task_id),
-                )
+            conn.executemany(
+                "UPDATE download_tasks SET queue_order = ?, updated_at = ? WHERE id = ?;",
+                [(index, now, task_id) for index, task_id in enumerate(ordered_ids, start=1)],
+            )
 
     def delete_task(self, task_id: str) -> None:
         with self._db.transaction() as conn:

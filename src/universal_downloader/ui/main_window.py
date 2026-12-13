@@ -165,6 +165,13 @@ class MainWindow(QMainWindow):
             btn.setProperty("class", "NavButton")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
+        self.update_nav_btn = QPushButton("Update Available")
+        self.update_nav_btn.setProperty("class", "PrimaryButton")
+        self.update_nav_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_nav_btn.setVisible(False)
+        self.update_nav_btn.clicked.connect(lambda: self.show_screen("settings"))
+
+        nav_layout.addWidget(self.update_nav_btn)
         nav_layout.addWidget(self.home_nav_btn)
         nav_layout.addWidget(self.downloads_nav_btn)
         nav_layout.addWidget(self.settings_nav_btn)
@@ -212,6 +219,7 @@ class MainWindow(QMainWindow):
         controller.task_updated.connect(lambda _ev: self._update_download_badge())
         controller.task_removed.connect(lambda _id: self._update_download_badge())
         controller.settings_changed.connect(lambda _s: self._refresh_appearance())
+        controller.update_check_finished.connect(self._on_update_available)
 
         self._refresh_appearance()
         self.show_screen("home")
@@ -286,6 +294,13 @@ class MainWindow(QMainWindow):
         anim.finished.connect(_cleanup)
         self._screen_anim = anim
         anim.start()
+
+    def _on_update_available(self, info: object) -> None:
+        has_upd = bool(getattr(info, "has_update", False))
+        latest = str(getattr(info, "latest_version", ""))
+        self.update_nav_btn.setVisible(has_upd)
+        if has_upd and latest:
+            self.update_nav_btn.setText(f"Update v{latest}")
 
     def _on_analysis_succeeded(self, result: AnalysisResult) -> None:
         if result.is_collection and result.playlist is not None:
