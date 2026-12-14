@@ -358,6 +358,8 @@ class MobileDownloadTask {
   final String platform;
   final String? thumbnailUrl;
   final DateTime createdAt;
+  DateTime? completedAt;
+  bool isHidden;
   int queueOrder;
   MobileDownloadStatus status;
   int downloadedBytes;
@@ -386,6 +388,8 @@ class MobileDownloadTask {
     required this.platform,
     this.thumbnailUrl,
     DateTime? createdAt,
+    this.completedAt,
+    this.isHidden = false,
     this.queueOrder = 0,
     this.status = MobileDownloadStatus.queued,
     this.downloadedBytes = 0,
@@ -421,6 +425,8 @@ class MobileDownloadTask {
         'platform': platform,
         'thumbnailUrl': thumbnailUrl,
         'createdAt': createdAt.toIso8601String(),
+        'completedAt': completedAt?.toIso8601String(),
+        'isHidden': isHidden,
         'queueOrder': queueOrder,
         'status': status.name,
         'downloadedBytes': downloadedBytes,
@@ -452,6 +458,10 @@ class MobileDownloadTask {
       platform: (j['platform'] ?? '').toString(),
       thumbnailUrl: j['thumbnailUrl']?.toString(),
       createdAt: DateTime.tryParse((j['createdAt'] ?? '').toString()) ?? DateTime.now(),
+      completedAt: j['completedAt'] != null
+          ? DateTime.tryParse(j['completedAt'].toString())
+          : null,
+      isHidden: j['isHidden'] == true,
       queueOrder: (j['queueOrder'] as num?)?.toInt() ?? 0,
       status: parsedStatus,
       downloadedBytes: (j['downloadedBytes'] as num?)?.toInt() ?? 0,

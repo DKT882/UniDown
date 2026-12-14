@@ -8,13 +8,13 @@ import 'package:flutter/services.dart';
 import 'models/media_models.dart';
 import 'services/android_bridge.dart';
 import 'services/mobile_download_engine.dart';
+import 'widgets/download_list_item.dart';
 
 class _GlassPanel extends StatelessWidget {
   final bool enabled;
   final Widget child;
   final double radius;
   final EdgeInsetsGeometry? padding;
-  final EdgeInsetsGeometry? margin;
   final bool isBar;
 
   const _GlassPanel({
@@ -22,7 +22,6 @@ class _GlassPanel extends StatelessWidget {
     required this.child,
     this.radius = 16,
     this.padding,
-    this.margin,
     this.isBar = false,
   });
 
@@ -32,7 +31,7 @@ class _GlassPanel extends StatelessWidget {
     if (!enabled) {
       if (isBar) return child;
       return Card(
-        margin: margin ?? EdgeInsets.zero,
+        margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius)),
         child: padding != null ? Padding(padding: padding!, child: child) : child,
       );
@@ -45,23 +44,20 @@ class _GlassPanel extends StatelessWidget {
         ? Colors.white.withValues(alpha: 0.16)
         : Colors.white.withValues(alpha: 0.85);
 
-    return Container(
-      margin: margin,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-          child: Container(
-            padding: padding,
-            decoration: BoxDecoration(
-              color: fillColor,
-              borderRadius: BorderRadius.circular(radius),
-              border: isBar
-                  ? Border(top: BorderSide(color: borderColor, width: 0.8))
-                  : Border.all(color: borderColor, width: 1),
-            ),
-            child: child,
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: Container(
+          padding: padding,
+          decoration: BoxDecoration(
+            color: fillColor,
+            borderRadius: BorderRadius.circular(radius),
+            border: isBar
+                ? Border(top: BorderSide(color: borderColor, width: 0.8))
+                : Border.all(color: borderColor, width: 1),
           ),
+          child: child,
         ),
       ),
     );
@@ -1278,6 +1274,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   Widget _buildDownloadsTab() {
     final q = _searchController.text.trim().toLowerCase();
     final filtered = widget.engine.tasks.where((t) {
+      if (t.isHidden) return false;
       final matchesFilter = _filterKey == 'ALL' ||
           (_filterKey == 'PROCESSING' &&
               (t.status == MobileDownloadStatus.merging ||
@@ -1383,134 +1380,17 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               : ListView.builder(
                   padding: const EdgeInsets.all(12),
                   itemCount: filtered.length,
-                  itemBuilder: (context, idx) => _buildTaskCard(filtered[idx]),
+                  itemBuilder: (context, idx) => DownloadListItem(
+                    key: ValueKey(filtered[idx].id),
+                    task: filtered[idx],
+                    engine: widget.engine,
+                    onListChanged: () {
+                      if (mounted) setState(() {});
+                    },
+                  ),
                 ),
         ),
       ],
-    );
-  }
-
-  Widget _buildTaskCard(MobileDownloadTask t) {
-    final speedStr = t.speedBps > 0 ? '${_formatBytes(t.speedBps.round())}/s' : '0 B/s';
-    final etaStr = t.etaSeconds != null ? _formatDuration(t.etaSeconds!.toDouble()) : '--:--';
-    final connStr = t.activeConnections > 0 ? ' • ${t.activeConnections} conn' : '';
-    final metrics = [
-      if (t.totalBytes != null) '${(t.progress * 100).toStringAsFixed(1)}%',
-      t.totalBytes != null
-          ? '${_formatBytes(t.downloadedBytes)} / ${_formatBytes(t.totalBytes!)}'
-          : _formatBytes(t.downloadedBytes),
-      speedStr,
-      'ETA $etaStr$connStr',
-    ].join(' • ');
-
-    final s = widget.engine.settings;
-    return RepaintBoundary(
-      child: _GlassPanel(
-        enabled: s.glassEffect,
-        radius: 16,
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(t.filename, style: const TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          Text(
-            '${t.status.name.toUpperCase()} • ${t.statusNote ?? t.platform}',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          const SizedBox(height: 8),
-          if (t.totalBytes != null && s.animationsEnabled)
-            TweenAnimationBuilder<double>(
-              tween: Tween<double>(end: t.progress.clamp(0.0, 1.0)),
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOut,
-              builder: (context, val, _) => LinearProgressIndicator(value: val),
-            )
-          else
-            LinearProgressIndicator(value: t.totalBytes != null ? t.progress : null),
-          const SizedBox(height: 6),
-          Text(metrics, style: Theme.of(context).textTheme.bodySmall),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              if (t.status == MobileDownloadStatus.downloading ||
-                  t.status == MobileDownloadStatus.queued ||
-                  t.status == MobileDownloadStatus.waitingForNetwork)
-                IconButton(
-                  icon: const Icon(Icons.pause),
-                  tooltip: 'Pause',
-                  onPressed: () => widget.engine.pause(t.id),
-                ),
-              if (t.status == MobileDownloadStatus.paused ||
-                  t.status == MobileDownloadStatus.waitingForNetwork)
-                IconButton(
-                  icon: const Icon(Icons.play_arrow),
-                  tooltip: 'Resume',
-                  onPressed: () => widget.engine.resume(t.id),
-                ),
-              if (t.status == MobileDownloadStatus.failed)
-                IconButton(
-                  icon: const Icon(Icons.refresh),
-                  tooltip: 'Retry',
-                  onPressed: () => widget.engine.retry(t.id),
-                ),
-              if (t.status == MobileDownloadStatus.completed && t.openTargetUri != null)
-                IconButton(
-                  icon: const Icon(Icons.open_in_new),
-                  tooltip: 'Open File',
-                  onPressed: () => AndroidBridge.openFile(t.openTargetUri!, t.filename),
-                ),
-              IconButton(
-                icon: const Icon(Icons.link),
-                tooltip: 'Copy Source URL',
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: t.sourceUrl));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Source URL copied')),
-                  );
-                },
-              ),
-              if (t.status != MobileDownloadStatus.completed &&
-                  t.status != MobileDownloadStatus.cancelled)
-                IconButton(
-                  icon: const Icon(Icons.cancel_outlined),
-                  tooltip: 'Cancel',
-                  onPressed: () => widget.engine.cancel(t.id),
-                ),
-              if (t.status == MobileDownloadStatus.completed ||
-                  t.status == MobileDownloadStatus.cancelled ||
-                  t.status == MobileDownloadStatus.failed)
-                IconButton(
-                  icon: const Icon(Icons.delete_outline),
-                  tooltip: 'Remove from history',
-                  onPressed: () => widget.engine.remove(t.id),
-                ),
-            ],
-          ),
-          if (t.errorMessage != null)
-            InkWell(
-              onTap: () {
-                if (t.errorDetails == null) return;
-                showDialog<void>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('Diagnostics'),
-                    content: SingleChildScrollView(child: SelectableText(t.errorDetails!)),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))
-                    ],
-                  ),
-                );
-              },
-              child: Text(
-                '${t.errorMessage!} (tap for details)',
-                style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12),
-              ),
-            ),
-        ],
-      ),
-    ),
     );
   }
 

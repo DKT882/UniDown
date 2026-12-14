@@ -139,6 +139,47 @@ class AndroidBridge {
     return ok == true;
   }
 
+  static Future<bool> shareFile(String target, String filename) async {
+    final ok = await _method.invokeMethod<bool>('shareFile', {
+      'target': target,
+      'filename': filename,
+    });
+    return ok == true;
+  }
+
+  static Future<({bool deleted, String? error})> deleteDownloadedFile(
+    String target,
+    String filename,
+  ) async {
+    final raw = await _method.invokeMethod<Map<Object?, Object?>>('deleteDownloadedFile', {
+      'target': target,
+      'filename': filename,
+    });
+    final deleted = raw?['deleted'] == true;
+    final error = raw?['error']?.toString();
+    return (deleted: deleted, error: error);
+  }
+
+  static Future<String?> getFileThumbnail(String target, String filename) async {
+    try {
+      return await _method.invokeMethod<String>('getFileThumbnail', {
+        'target': target,
+        'filename': filename,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> deleteFileThumbnail(String target, String filename) async {
+    try {
+      await _method.invokeMethod('deleteFileThumbnail', {
+        'target': target,
+        'filename': filename,
+      });
+    } catch (_) {}
+  }
+
   static Future<void> showNotification(String title, String message) async {
     try {
       await _method.invokeMethod('showNotification', {'title': title, 'message': message});

@@ -4,7 +4,7 @@ from enum import StrEnum
 
 APP_NAME = "Universal Downloader"
 APP_IDENTIFIER = "universal-downloader"
-APP_VERSION = "1.0.07"
+APP_VERSION = "1.0.08"
 GITHUB_REPO = "DKT882/UniDown"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"

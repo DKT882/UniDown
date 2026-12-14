@@ -8,9 +8,15 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
@@ -18,6 +24,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.core.app.NotificationCompat
@@ -32,7 +39,9 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.regex.Pattern
 
@@ -278,6 +287,40 @@ class MainActivity : FlutterActivity() {
                         result.success(ok)
                     }
 
+                    "shareFile" -> {
+                        val uriOrPath = call.argument<String>("target") ?: ""
+                        val filename = call.argument<String>("filename") ?: ""
+                        val ok = shareDownloadedFile(uriOrPath, filename)
+                        result.success(ok)
+                    }
+
+                    "deleteDownloadedFile" -> {
+                        val uriOrPath = call.argument<String>("target") ?: ""
+                        val filename = call.argument<String>("filename") ?: ""
+                        executor.execute {
+                            val res = deleteDownloadedTarget(uriOrPath, filename)
+                            mainHandler.post { result.success(res) }
+                        }
+                    }
+
+                    "getFileThumbnail" -> {
+                        val uriOrPath = call.argument<String>("target") ?: ""
+                        val filename = call.argument<String>("filename") ?: ""
+                        executor.execute {
+                            val thumbPath = getOrCreateThumbnail(uriOrPath, filename)
+                            mainHandler.post { result.success(thumbPath) }
+                        }
+                    }
+
+                    "deleteFileThumbnail" -> {
+                        val uriOrPath = call.argument<String>("target") ?: ""
+                        val filename = call.argument<String>("filename") ?: ""
+                        executor.execute {
+                            deleteCachedThumbnail(uriOrPath, filename)
+                            mainHandler.post { result.success(true) }
+                        }
+                    }
+
                     "showNotification" -> {
                         val title = call.argument<String>("title") ?: "Universal Downloader"
                         val message = call.argument<String>("message") ?: ""
@@ -430,6 +473,320 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun resolveShareUri(uriOrPath: String): Uri? {
+        if (uriOrPath.isEmpty()) return null
+        return if (uriOrPath.startsWith("content://")) {
+            Uri.parse(uriOrPath)
+        } else {
+            val file = File(uriOrPath)
+            if (!file.exists()) return null
+            FileProvider.getUriForFile(
+                this,
+                "${applicationContext.packageName}.fileprovider",
+                file
+            )
+        }
+    }
+
+    private fun shareDownloadedFile(uriOrPath: String, filename: String): Boolean {
+        return try {
+            val ext = filename.substringAfterLast('.', "").lowercase()
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+            val targetUri = resolveShareUri(uriOrPath) ?: return false
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, targetUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(sendIntent, "Share file").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(chooser)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun deleteDownloadedTarget(uriOrPath: String, filename: String): Map<String, Any?> {
+        deleteCachedThumbnail(uriOrPath, filename)
+        if (uriOrPath.isEmpty()) {
+            return mapOf("deleted" to true, "missing" to true)
+        }
+        return try {
+            if (uriOrPath.startsWith("content://")) {
+                val uri = Uri.parse(uriOrPath)
+                val doc = DocumentFile.fromSingleUri(applicationContext, uri)
+                if (doc != null && !uri.authority.orEmpty().contains("media")) {
+                    if (!doc.exists()) {
+                        return mapOf("deleted" to true, "missing" to true)
+                    }
+                    val ok = doc.delete()
+                    return if (ok) {
+                        mapOf("deleted" to true)
+                    } else {
+                        mapOf("deleted" to false, "error" to "Permission denied while deleting file.")
+                    }
+                }
+                val rows = contentResolver.delete(uri, null, null)
+                if (rows > 0) {
+                    mapOf("deleted" to true)
+                } else {
+                    val exists = contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use {
+                        it.moveToFirst()
+                    } ?: false
+                    if (!exists) {
+                        mapOf("deleted" to true, "missing" to true)
+                    } else {
+                        mapOf("deleted" to false, "error" to "Could not remove file from MediaStore.")
+                    }
+                }
+            } else {
+                val f = File(uriOrPath)
+                if (!f.exists()) {
+                    mapOf("deleted" to true, "missing" to true)
+                } else if (f.delete()) {
+                    mapOf("deleted" to true)
+                } else {
+                    mapOf("deleted" to false, "error" to "Permission denied or file is in use.")
+                }
+            }
+        } catch (se: SecurityException) {
+            mapOf("deleted" to false, "error" to (se.message ?: "Storage permission denied."))
+        } catch (e: Exception) {
+            mapOf("deleted" to false, "error" to (e.message ?: "Unable to delete file."))
+        }
+    }
+
+    private fun thumbCacheKey(uriOrPath: String, filename: String): String {
+        val md = MessageDigest.getInstance("SHA-1")
+        val bytes = md.digest("$uriOrPath|$filename".toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun deleteCachedThumbnail(uriOrPath: String, filename: String) {
+        try {
+            val dir = File(applicationContext.cacheDir, "ud_thumbs")
+            if (!dir.exists()) return
+            val key = thumbCacheKey(uriOrPath, filename)
+            File(dir, "$key.jpg").delete()
+            File(dir, "$key.png").delete()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun pruneThumbCache(dir: File) {
+        try {
+            val files = dir.listFiles() ?: return
+            if (files.size <= 240) return
+            files.sortBy { it.lastModified() }
+            val excess = files.size - 200
+            for (i in 0 until excess) {
+                files[i].delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun saveScaledThumb(bmp: Bitmap?, outFile: File, format: Bitmap.CompressFormat): String? {
+        if (bmp == null) return null
+        try {
+            val maxDim = 160
+            val w = bmp.width
+            val h = bmp.height
+            val targetBmp = if (w > maxDim || h > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(w, h).toFloat()
+                Bitmap.createScaledBitmap(
+                    bmp,
+                    maxOf(1, (w * scale).toInt()),
+                    maxOf(1, (h * scale).toInt()),
+                    true
+                )
+            } else {
+                bmp
+            }
+            FileOutputStream(outFile).use { fos ->
+                targetBmp.compress(format, 82, fos)
+            }
+            if (targetBmp !== bmp) {
+                targetBmp.recycle()
+            }
+            bmp.recycle()
+            return if (outFile.exists() && outFile.length() > 0) outFile.absolutePath else null
+        } catch (_: Exception) {
+            return null
+        }
+    }
+
+    private fun decodeBoundedImage(uriOrPath: String, ext: String): Bitmap? {
+        val maxDim = 160
+        fun openPfd(): ParcelFileDescriptor? = if (uriOrPath.startsWith("content://")) {
+            contentResolver.openFileDescriptor(Uri.parse(uriOrPath), "r")
+        } else {
+            val f = File(uriOrPath)
+            if (f.exists()) ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY) else null
+        }
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        openPfd()?.use { pfd ->
+            BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, boundsOpts)
+        } ?: return null
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+        var sampleSize = 1
+        while ((boundsOpts.outWidth / sampleSize) > maxDim * 2 ||
+            (boundsOpts.outHeight / sampleSize) > maxDim * 2
+        ) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return openPfd()?.use { pfd ->
+            BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, decodeOpts)
+        }
+    }
+
+    private fun getOrCreateThumbnail(uriOrPath: String, filename: String): String? {
+        if (uriOrPath.isEmpty()) return null
+        val ext = filename.substringAfterLast('.', "").lowercase()
+        val imgExts = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+        val vidExts = setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp", "ts")
+        val audExts = setOf("mp3", "m4a", "flac", "aac", "ogg", "opus", "wav")
+        if (ext !in imgExts && ext !in vidExts && ext !in audExts && ext != "pdf" && ext != "apk") {
+            return null
+        }
+
+        val dir = File(applicationContext.cacheDir, "ud_thumbs")
+        if (!dir.exists()) dir.mkdirs()
+        val key = thumbCacheKey(uriOrPath, filename)
+        val outExt = if (ext == "apk") "png" else "jpg"
+        val outFile = File(dir, "$key.$outExt")
+        if (outFile.exists() && outFile.length() > 0) {
+            outFile.setLastModified(System.currentTimeMillis())
+            return outFile.absolutePath
+        }
+
+        val producedPath: String? = try {
+            when {
+                ext in imgExts -> {
+                    val bmp = decodeBoundedImage(uriOrPath, ext)
+                    saveScaledThumb(bmp, outFile, Bitmap.CompressFormat.JPEG)
+                }
+
+                ext in vidExts -> {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        if (uriOrPath.startsWith("content://")) {
+                            mmr.setDataSource(applicationContext, Uri.parse(uriOrPath))
+                        } else {
+                            mmr.setDataSource(uriOrPath)
+                        }
+                        val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            mmr.getScaledFrameAtTime(-1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 160, 160)
+                        } else {
+                            mmr.getFrameAtTime(-1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        }
+                        saveScaledThumb(frame, outFile, Bitmap.CompressFormat.JPEG)
+                    } finally {
+                        try {
+                            mmr.release()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+
+                ext in audExts -> {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        if (uriOrPath.startsWith("content://")) {
+                            mmr.setDataSource(applicationContext, Uri.parse(uriOrPath))
+                        } else {
+                            mmr.setDataSource(uriOrPath)
+                        }
+                        val art = mmr.embeddedPicture
+                        if (art != null && art.isNotEmpty()) {
+                            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(art, 0, art.size, opts)
+                            var ss = 1
+                            while ((opts.outWidth / ss) > 320 || (opts.outHeight / ss) > 320) ss *= 2
+                            val dOpts = BitmapFactory.Options().apply { inSampleSize = ss }
+                            val bmp = BitmapFactory.decodeByteArray(art, 0, art.size, dOpts)
+                            saveScaledThumb(bmp, outFile, Bitmap.CompressFormat.JPEG)
+                        } else {
+                            null
+                        }
+                    } finally {
+                        try {
+                            mmr.release()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+
+                ext == "pdf" -> {
+                    val pfd = if (uriOrPath.startsWith("content://")) {
+                        contentResolver.openFileDescriptor(Uri.parse(uriOrPath), "r")
+                    } else {
+                        val f = File(uriOrPath)
+                        if (f.exists()) ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY) else null
+                    }
+                    pfd?.use { descriptor ->
+                        val renderer = PdfRenderer(descriptor)
+                        try {
+                            if (renderer.pageCount <= 0) return@use null
+                            val page = renderer.openPage(0)
+                            try {
+                                val targetW = 140
+                                val targetH = maxOf(1, (page.height * targetW / maxOf(1, page.width)))
+                                val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                                Canvas(bmp).drawColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                saveScaledThumb(bmp, outFile, Bitmap.CompressFormat.JPEG)
+                            } finally {
+                                page.close()
+                            }
+                        } finally {
+                            renderer.close()
+                        }
+                    }
+                }
+
+                ext == "apk" -> {
+                    val path = if (uriOrPath.startsWith("content://")) null else uriOrPath
+                    if (path != null && File(path).exists()) {
+                        val pkgInfo = packageManager.getPackageArchiveInfo(path, 0)
+                        val appInfo = pkgInfo?.applicationInfo
+                        if (appInfo != null) {
+                            appInfo.sourceDir = path
+                            appInfo.publicSourceDir = path
+                            val drawable = appInfo.loadIcon(packageManager)
+                            val bmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+                            val canvas = Canvas(bmp)
+                            drawable.setBounds(0, 0, 96, 96)
+                            drawable.draw(canvas)
+                            saveScaledThumb(bmp, outFile, Bitmap.CompressFormat.PNG)
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                }
+
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        if (producedPath != null) {
+            pruneThumbCache(dir)
+        }
+        return producedPath
     }
 
     private fun muxStreams(

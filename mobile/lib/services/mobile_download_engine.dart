@@ -36,7 +36,7 @@ class _TokenBucket {
 
 /// Persistent multi-connection download engine with network recovery, speed limits, and MediaMuxer merging.
 class MobileDownloadEngine {
-  static const String appVersion = '1.0.07';
+  static const String appVersion = '1.0.08';
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/DKT882/UniDown/releases/latest';
   static const String releasesPageUrl = 'https://github.com/DKT882/UniDown/releases/latest';
@@ -49,13 +49,19 @@ class MobileDownloadEngine {
   final Map<String, bool> _pauseFlags = {};
   final Set<String> _runningIds = {};
   final StreamController<void> _changes = StreamController<void>.broadcast();
+  final StreamController<String> _taskChanges = StreamController<String>.broadcast();
   String? _storageDir;
   int _nextQueueOrder = 1;
 
   Stream<void> get onChanged => _changes.stream;
+  Stream<String> get onTaskChanged => _taskChanges.stream;
 
   void _notify() {
     if (!_changes.isClosed) _changes.add(null);
+  }
+
+  void _notifyTask(String id) {
+    if (!_taskChanges.isClosed) _taskChanges.add(id);
   }
 
   Future<void> initialize() async {
@@ -571,9 +577,10 @@ class MobileDownloadEngine {
   void clearFinished() {
     final removedIds = tasks
         .where((t) =>
-            t.status == MobileDownloadStatus.completed ||
-            t.status == MobileDownloadStatus.cancelled ||
-            t.status == MobileDownloadStatus.failed)
+            !t.isHidden &&
+            (t.status == MobileDownloadStatus.completed ||
+                t.status == MobileDownloadStatus.cancelled ||
+                t.status == MobileDownloadStatus.failed))
         .map((t) => t.id)
         .toList();
     tasks.removeWhere((t) => removedIds.contains(t.id));
@@ -581,6 +588,45 @@ class MobileDownloadEngine {
       _cancelFlags.remove(id);
       _pauseFlags.remove(id);
     }
+    unawaited(_persistTasks());
+    _notify();
+  }
+
+  void hideTask(String id) {
+    final t = _find(id);
+    if (t == null) return;
+    t.isHidden = true;
+    unawaited(_persistTasks());
+    _notify();
+  }
+
+  void unhideTask(String id) {
+    final t = _find(id);
+    if (t == null) return;
+    t.isHidden = false;
+    unawaited(_persistTasks());
+    _notify();
+  }
+
+  Future<({bool deleted, String? error})> deleteTaskWithFile(
+    MobileDownloadTask task, {
+    bool notify = true,
+  }) async {
+    final target = task.openTargetUri ?? task.savedLocation ?? '';
+    final res = await AndroidBridge.deleteDownloadedFile(target, task.filename);
+    if (!res.deleted) {
+      return res;
+    }
+    if (notify) {
+      finalizeTaskRemoval(task.id);
+    }
+    return (deleted: true, error: null);
+  }
+
+  void finalizeTaskRemoval(String taskId) {
+    tasks.removeWhere((t) => t.id == taskId);
+    _cancelFlags.remove(taskId);
+    _pauseFlags.remove(taskId);
     unawaited(_persistTasks());
     _notify();
   }
@@ -719,6 +765,10 @@ class MobileDownloadEngine {
         task.activeConnections = 0;
         _notify();
 
+        if (finalTempFile.existsSync()) {
+          final actualSize = finalTempFile.lengthSync();
+          if (actualSize > 0) task.totalBytes ??= actualSize;
+        }
         final saved = await AndroidBridge.saveToDownloads(
           tempPath: finalTempFile.path,
           filename: task.filename,
@@ -730,6 +780,7 @@ class MobileDownloadEngine {
         task.savedLocation = saved.displayPath;
         task.openTargetUri = saved.uri;
         task.status = MobileDownloadStatus.completed;
+        task.completedAt = DateTime.now();
         task.statusNote = 'Saved to ${saved.displayPath}';
         task.etaSeconds = 0;
         if (task.totalBytes != null) task.downloadedBytes = task.totalBytes!;
@@ -982,7 +1033,7 @@ class MobileDownloadEngine {
       }
       task.activeConnections = activeConns;
       task.statusNote = 'Downloading ($activeConns connections)';
-      _notify();
+      _notifyTask(task.id);
     }
 
     await Future.wait(
@@ -1095,7 +1146,7 @@ class MobileDownloadEngine {
           if (task.totalBytes != null && speed > 1.0) {
             task.etaSeconds = ((task.totalBytes! - task.downloadedBytes) / speed).round();
           }
-          _notify();
+          _notifyTask(task.id);
         }
       }
       await sink.flush();
