@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import re
+from pathlib import Path
 
 from universal_downloader.core.exceptions import (
     AnalysisCancelledError,
@@ -62,7 +63,7 @@ class ExtractorRegistry:
         cookies_file: str = "",
     ) -> AnalysisResult:
         """Analyze URL using ordered extractors with clean fallback."""
-        candidates = self._order_candidates(url)
+        candidates = self._order_candidates(url, cookies_file=cookies_file)
         last_error: Exception | None = None
 
         for extractor in candidates:
@@ -97,7 +98,7 @@ class ExtractorRegistry:
             raise last_error
         raise UnsupportedURLError("No supported extractor could handle this URL.")
 
-    def _order_candidates(self, url: str) -> list[BaseExtractor]:
+    def _order_candidates(self, url: str, cookies_file: str = "") -> list[BaseExtractor]:
         """Prioritize direct_http for static files and gallery_dl for image/carousel posts."""
         if looks_like_direct_file_url(url):
             direct = [e for e in self._extractors if e.name == "direct_http"]
@@ -105,6 +106,13 @@ class ExtractorRegistry:
             return direct + others
 
         if _IMAGE_CAROUSEL_URL_RE.search(url):
+            is_instagram = "instagram.com" in url.lower()
+            has_cookies = bool(cookies_file and Path(cookies_file).is_file())
+            if is_instagram and not has_cookies:
+                yt = [e for e in self._extractors if e.name == "yt_dlp"]
+                gallery = [e for e in self._extractors if e.name == "gallery_dl"]
+                rest = [e for e in self._extractors if e.name not in {"gallery_dl", "yt_dlp"}]
+                return yt + gallery + rest
             gallery = [e for e in self._extractors if e.name == "gallery_dl"]
             yt = [e for e in self._extractors if e.name == "yt_dlp"]
             rest = [e for e in self._extractors if e.name not in {"gallery_dl", "yt_dlp"}]

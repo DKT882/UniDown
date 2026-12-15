@@ -1,7 +1,9 @@
 package com.universaldownloader.universal_downloader_mobile
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ContentValues
@@ -26,7 +28,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
@@ -40,9 +47,11 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
 
 class MainActivity : FlutterActivity() {
@@ -235,9 +244,20 @@ class MainActivity : FlutterActivity() {
                         try {
                             val target = File(applicationContext.filesDir, "cookies.txt")
                             if (target.exists()) target.delete()
+                            CookieManager.getInstance().removeAllCookies(null)
+                            CookieManager.getInstance().flush()
                         } catch (_: Exception) {
                         }
                         result.success(true)
+                    }
+
+                    "extractInstagramWithWebView" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        extractInstagramViaWebView(url, result)
+                    }
+
+                    "signInInstagramWebView" -> {
+                        openInstagramLoginDialog(result)
                     }
 
                     "pickBackgroundImage" -> {
@@ -1019,5 +1039,327 @@ class MainActivity : FlutterActivity() {
                 "uri" to destFile.absolutePath
             )
         }
+    }
+
+    private fun instagramShortcodeToMediaId(url: String): Pair<String, String>? {
+        val m = Pattern.compile("instagram\\.com/(?:[^/]+/)?(?:p|reel|reels|tv)/([^/?#]+)", Pattern.CASE_INSENSITIVE).matcher(url)
+        if (!m.find()) return null
+        var code = m.group(1) ?: return null
+        if (code.length > 28) {
+            code = code.substring(0, code.length - 28)
+        }
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        var pk = BigInteger.ZERO
+        val base = BigInteger.valueOf(64)
+        for (ch in code) {
+            val idx = alphabet.indexOf(ch)
+            if (idx < 0) return null
+            pk = pk.multiply(base).add(BigInteger.valueOf(idx.toLong()))
+        }
+        return Pair(code, pk.toString())
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun extractInstagramViaWebView(rawUrl: String, result: MethodChannel.Result) {
+        val ids = instagramShortcodeToMediaId(rawUrl)
+        if (ids == null) {
+            result.success("{\"ok\":false,\"error\":\"Not a direct Instagram post URL.\"}")
+            return
+        }
+        val (shortcode, mediaId) = ids
+        val cleanUrl = "https://www.instagram.com/p/$shortcode/"
+
+        mainHandler.post {
+            val done = AtomicBoolean(false)
+            val webView = WebView(this)
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
+
+            fun finish(jsonResponse: String) {
+                if (!done.compareAndSet(false, true)) return
+                mainHandler.post {
+                    try {
+                        webView.stopLoading()
+                        webView.destroy()
+                    } catch (_: Exception) {
+                    }
+                    result.success(jsonResponse)
+                }
+            }
+
+            fun fail(msg: String) {
+                val safeMsg = JSONObject.quote(msg)
+                finish("{\"ok\":false,\"error\":$safeMsg}")
+            }
+
+            val timeoutRunnable = Runnable {
+                fail("Timed out waiting for Instagram browser check.")
+            }
+            mainHandler.postDelayed(timeoutRunnable, 15_000L)
+
+            webView.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                loadsImagesAutomatically = false
+                blockNetworkImage = true
+                userAgentString =
+                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            }
+
+            val safeShortcode = JSONObject.quote(shortcode)
+            val safeMediaId = JSONObject.quote(mediaId)
+            val extractScript = """
+                (async function() {
+                  try {
+                    const out = { sjs: [], graphql: null, polaris: null, dom_media: [], title: document.title || '' };
+                    const scripts = document.querySelectorAll('script[data-sjs]');
+                    for (const sc of scripts) {
+                      const txt = sc.textContent || '';
+                      if (txt.includes('xig_polaris_media') || txt.includes('xdt_shortcode_media') || txt.includes('carousel_media')) {
+                        out.sjs.push(txt);
+                      }
+                    }
+                    if (out.sjs.length === 0) {
+                      let lsd = '';
+                      const eqmc = document.getElementById('__eqmc');
+                      if (eqmc && eqmc.textContent) {
+                        try { lsd = JSON.parse(eqmc.textContent).l || ''; } catch (e) {}
+                      }
+                      if (!lsd) {
+                        const m = (document.documentElement.innerHTML || '').match(/"LSD",\[\],\{"token":"([^"]+)"/);
+                        if (m) lsd = m[1];
+                      }
+                      const csrfM = (document.cookie || '').match(/(?:^|;\s*)csrftoken=([^;]+)/);
+                      const csrf = csrfM ? decodeURIComponent(csrfM[1]) : '';
+                      const queries = [
+                        {
+                          fname: 'PolarisLoggedOutDesktopWWWPostRootContentQuery',
+                          docId: '27130156389949648',
+                          vars: JSON.stringify({ media_id: $safeMediaId })
+                        },
+                        {
+                          fname: 'PolarisPostActionLoadPostQueryQuery',
+                          docId: '8845758582119845',
+                          vars: JSON.stringify({ shortcode: $safeShortcode, fetch_tagged_user_count: null, hoisted_comment_id: null, hoisted_reply_id: null })
+                        }
+                      ];
+                      for (const q of queries) {
+                        try {
+                          const body = new URLSearchParams({
+                            lsd: lsd,
+                            fb_api_caller_class: 'RelayModern',
+                            fb_api_req_friendly_name: q.fname,
+                            server_timestamps: 'true',
+                            variables: q.vars,
+                            doc_id: q.docId
+                          });
+                          const resp = await fetch('https://www.instagram.com/api/graphql', {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: {
+                              'Content-Type': 'application/x-www-form-urlencoded',
+                              'X-IG-App-ID': '936619743392459',
+                              'X-ASBD-ID': '359341',
+                              'X-IG-WWW-Claim': '0',
+                              'X-FB-Friendly-Name': q.fname,
+                              'X-FB-LSD': lsd,
+                              'X-CSRFToken': csrf,
+                              'X-Requested-With': 'XMLHttpRequest'
+                            },
+                            body: body.toString()
+                          });
+                          if (resp.ok) {
+                            const j = await resp.json();
+                            if (j && j.data) {
+                              out.graphql = j.data;
+                              break;
+                            }
+                          }
+                        } catch (e) {}
+                      }
+                    }
+                    const mediaNodes = document.querySelectorAll('article video, article img');
+                    for (const el of mediaNodes) {
+                      const src = el.currentSrc || el.getAttribute('src') || '';
+                      if (!src.startsWith('http')) continue;
+                      if (src.includes('profile_pic') || src.includes('/s150x150/') || src.includes('/s320x320/')) continue;
+                      out.dom_media.push({ type: el.tagName.toLowerCase() === 'video' ? 'video' : 'image', url: src });
+                    }
+                    return JSON.stringify(out);
+                  } catch (err) {
+                    return JSON.stringify({ error: String(err) });
+                  }
+                })()
+            """.trimIndent()
+
+            // evaluateJavascript does not await Promises natively; wrap via async callback or poll via JS property
+            val asyncTriggerScript = """
+                window.__udExtractDone = false;
+                window.__udExtractRes = null;
+                $extractScript.then(res => { window.__udExtractRes = res; window.__udExtractDone = true; });
+            """.trimIndent()
+
+            fun pollJsResult(attemptsLeft: Int) {
+                if (done.get()) return
+                webView.evaluateJavascript("(function(){ return window.__udExtractDone ? window.__udExtractRes : null; })();") { raw ->
+                    if (done.get()) return@evaluateJavascript
+                    val unquoted = try {
+                        if (raw == null || raw == "null") null else JSONObject("{\"v\":$raw}").optString("v", "")
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (!unquoted.isNullOrEmpty() && unquoted != "null") {
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        executor.execute {
+                            try {
+                                val py = Python.getInstance()
+                                val mod = py.getModule("android_extractor")
+                                val parsed = mod.callAttr("parse_instagram_webview_payload_json", cleanUrl, unquoted).toString()
+                                finish(parsed)
+                            } catch (e: Exception) {
+                                fail(e.message ?: "Failed to parse Instagram browser result.")
+                            }
+                        }
+                    } else if (attemptsLeft > 0) {
+                        mainHandler.postDelayed({ pollJsResult(attemptsLeft - 1) }, 350L)
+                    } else {
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        fail("Instagram restricted anonymous access to this post.")
+                    }
+                }
+            }
+
+            webView.webViewClient = object : WebViewClient() {
+                private val triggered = AtomicBoolean(false)
+
+                override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                    super.onPageFinished(view, loadedUrl)
+                    val cur = loadedUrl ?: ""
+                    if (cur.contains("/accounts/login")) {
+                        // Still attempt GraphQL if cookies exist, otherwise quick fail
+                        if (triggered.compareAndSet(false, true)) {
+                            view?.evaluateJavascript(asyncTriggerScript, null)
+                            mainHandler.postDelayed({ pollJsResult(8) }, 300L)
+                        }
+                        return
+                    }
+                    if (triggered.compareAndSet(false, true)) {
+                        view?.evaluateJavascript(asyncTriggerScript, null)
+                        mainHandler.postDelayed({ pollJsResult(16) }, 300L)
+                    }
+                }
+            }
+
+            webView.loadUrl(cleanUrl)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun openInstagramLoginDialog(result: MethodChannel.Result) {
+        mainHandler.post {
+            val done = AtomicBoolean(false)
+            val webView = WebView(this)
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
+
+            webView.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+            }
+
+            val container = FrameLayout(this).apply {
+                val heightPx = (resources.displayMetrics.heightPixels * 0.65).toInt()
+                addView(
+                    webView,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        heightPx
+                    )
+                )
+            }
+
+            lateinit var dialog: AlertDialog
+
+            fun finishSignIn(saveCookies: Boolean) {
+                if (!done.compareAndSet(false, true)) return
+                mainHandler.post {
+                    try {
+                        dialog.dismiss()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        webView.destroy()
+                    } catch (_: Exception) {
+                    }
+                    if (!saveCookies) {
+                        result.success(null)
+                        return@post
+                    }
+                    val savedPath = exportInstagramCookiesNetscape()
+                    if (savedPath != null) {
+                        result.success(mapOf("path" to savedPath, "label" to "Instagram Session"))
+                    } else {
+                        result.success(null)
+                    }
+                }
+            }
+
+            dialog = AlertDialog.Builder(this)
+                .setTitle("Sign in to Instagram")
+                .setView(container)
+                .setNegativeButton("Cancel") { _, _ -> finishSignIn(false) }
+                .setPositiveButton("Done") { _, _ ->
+                    cm.flush()
+                    finishSignIn(true)
+                }
+                .setOnCancelListener { finishSignIn(false) }
+                .create()
+
+            webView.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    return false
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    cm.flush()
+                    val cookieStr = cm.getCookie("https://www.instagram.com/") ?: ""
+                    if (cookieStr.contains("sessionid=")) {
+                        val u = url ?: ""
+                        if (!u.contains("/accounts/login") && !u.contains("/challenge")) {
+                            finishSignIn(true)
+                        }
+                    }
+                }
+            }
+
+            dialog.show()
+            webView.loadUrl("https://www.instagram.com/accounts/login/")
+        }
+    }
+
+    private fun exportInstagramCookiesNetscape(): String? {
+        val cm = CookieManager.getInstance()
+        cm.flush()
+        val cookieStr = cm.getCookie("https://www.instagram.com/") ?: ""
+        if (cookieStr.isBlank()) return null
+        val sb = StringBuilder("# Netscape HTTP Cookie File\n")
+        val expiry = (System.currentTimeMillis() / 1000L) + 86400L * 365L
+        var count = 0
+        for (part in cookieStr.split(";")) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val name = part.substring(0, eq).trim()
+            val value = part.substring(eq + 1).trim()
+            if (name.isEmpty()) continue
+            sb.append(".instagram.com\tTRUE\t/\tTRUE\t").append(expiry).append('\t').append(name).append('\t').append(value).append('\n')
+            count++
+        }
+        if (count == 0) return null
+        val outFile = File(applicationContext.filesDir, "cookies.txt")
+        FileOutputStream(outFile).use { it.write(sb.toString().toByteArray(Charsets.UTF_8)) }
+        return outFile.absolutePath
     }
 }

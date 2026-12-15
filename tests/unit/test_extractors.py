@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -324,7 +325,7 @@ async def test_webpage_extractor_discovers_pdfs_and_multi_file_pages() -> None:
             "/abs/2301",
             ServerRoute(
                 content=(
-                    f'<html><head><title>Research Paper</title>'
+                    f"<html><head><title>Research Paper</title>"
                     f'<meta name="citation_pdf_url" content="{pdf_url}">'
                     f"</head><body>Abstract</body></html>"
                 ).encode(),
@@ -335,7 +336,7 @@ async def test_webpage_extractor_discovers_pdfs_and_multi_file_pages() -> None:
             "/downloads",
             ServerRoute(
                 content=(
-                    f'<html><head><title>Downloads</title></head><body>'
+                    f"<html><head><title>Downloads</title></head><body>"
                     f'<a href="{pdf_url}">Manual PDF</a>'
                     f'<a href="{zip_url}">App Zip</a>'
                     f"</body></html>"
@@ -373,10 +374,23 @@ def test_yt_dlp_all_unavailable_carousel_triggers_fallback() -> None:
         extractor.normalize_info("https://www.instagram.com/p/C123/", raw_instagram_none)
 
 
-def test_registry_prioritizes_gallery_dl_for_instagram_carousel() -> None:
+def test_registry_prioritizes_gallery_dl_for_carousels(tmp_path: Path) -> None:
     reg = ExtractorRegistry()
-    ordered = reg._order_candidates("https://www.instagram.com/p/C123456/")
-    assert ordered[0].name == "gallery_dl"
+    # Non-Instagram image galleries still try gallery_dl first
+    ordered_reddit = reg._order_candidates("https://www.reddit.com/r/pics/gallery/abc/")
+    assert ordered_reddit[0].name == "gallery_dl"
+
+    # Without cookies, Instagram tries yt_dlp first (supports anonymous GraphQL/SSR)
+    ordered_ig = reg._order_candidates("https://www.instagram.com/p/C123456/")
+    assert ordered_ig[0].name == "yt_dlp"
+
+    # With cookies, Instagram tries gallery_dl first
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    ordered_ig_auth = reg._order_candidates(
+        "https://www.instagram.com/p/C123456/", cookies_file=str(cookies)
+    )
+    assert ordered_ig_auth[0].name == "gallery_dl"
 
 
 def test_yt_dlp_normalizes_instagram_photo_carousel_and_single_photo() -> None:
@@ -453,3 +467,122 @@ def test_yt_dlp_normalizes_instagram_photo_carousel_and_single_photo() -> None:
     assert res_single.media is not None
     assert res_single.media.content_type == ContentType.SINGLE_IMAGE
     assert res_single.media.direct_url == "https://cdn.example.com/single_full.jpg"
+
+
+def test_instagram_url_cleaning_and_slug_extraction() -> None:
+    from universal_downloader.extractors.instagram_utils import (
+        clean_instagram_url,
+        extract_instagram_slug,
+    )
+
+    cleaned = clean_instagram_url(
+        "https://www.instagram.com/p/Db3ba20lZ8U/?knvt=d&igsh=abc&img_index=2&utm_source=ig"
+    )
+    assert cleaned == "https://www.instagram.com/p/Db3ba20lZ8U/?img_index=2"
+    assert clean_instagram_url("https://www.instagram.com/reels/XYZ123/?igsh=foo") == (
+        "https://www.instagram.com/reel/XYZ123/"
+    )
+    assert extract_instagram_slug(cleaned) == "Db3ba20lZ8U"
+
+
+def test_instagram_html_and_webview_payload_extraction() -> None:
+    from universal_downloader.extractors.instagram_utils import extract_media_from_instagram_html
+
+    polaris_obj = {
+        "require": [
+            [
+                "ScheduledServerJS",
+                "handle",
+                None,
+                [
+                    {
+                        "__bbox": {
+                            "result": {
+                                "data": {
+                                    "xig_polaris_media": {
+                                        "if_not_gated_logged_out": {
+                                            "user": {"username": "mclalan_"},
+                                            "caption": {"text": "Carousel caption"},
+                                            "carousel_media": [
+                                                {
+                                                    "media_type": 1,
+                                                    "image_versions2": {
+                                                        "candidates": [
+                                                            {
+                                                                "width": 1080,
+                                                                "height": 1350,
+                                                                "url": "https://cdn.example.com/slide1.jpg",
+                                                            }
+                                                        ]
+                                                    },
+                                                },
+                                                {
+                                                    "media_type": 2,
+                                                    "video_versions": [
+                                                        {
+                                                            "width": 1080,
+                                                            "height": 1920,
+                                                            "url": "https://cdn.example.com/slide2.mp4",
+                                                        }
+                                                    ],
+                                                    "image_versions2": {
+                                                        "candidates": [
+                                                            {
+                                                                "width": 1080,
+                                                                "height": 1920,
+                                                                "url": "https://cdn.example.com/slide2_thumb.jpg",
+                                                            }
+                                                        ]
+                                                    },
+                                                },
+                                            ],
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ],
+            ]
+        ]
+    }
+    html = (
+        f'<html><script type="application/json" data-sjs>{json.dumps(polaris_obj)}</script></html>'
+    )
+    post = extract_media_from_instagram_html(html, "https://www.instagram.com/p/Db3ba20lZ8U/")
+    assert post is not None
+    assert post.uploader == "mclalan_"
+    assert post.title == "Carousel caption"
+    assert len(post.items) == 2
+    assert (
+        post.items[0].media_type == "image"
+        and post.items[0].url == "https://cdn.example.com/slide1.jpg"
+    )
+    assert (
+        post.items[1].media_type == "video"
+        and post.items[1].url == "https://cdn.example.com/slide2.mp4"
+    )
+
+    mod_path = (
+        Path(__file__).resolve().parents[2]
+        / "mobile"
+        / "android"
+        / "app"
+        / "src"
+        / "main"
+        / "python"
+        / "android_extractor.py"
+    )
+    spec = importlib.util.spec_from_file_location("android_extractor", mod_path)
+    assert spec is not None and spec.loader is not None
+    ae = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ae)
+
+    wv_json = json.dumps({"sjs": [json.dumps(polaris_obj)], "dom_media": []})
+    parsed = json.loads(
+        ae.parse_instagram_webview_payload_json("https://www.instagram.com/p/Db3ba20lZ8U/", wv_json)
+    )
+    assert parsed["ok"] is True
+    assert parsed["data"]["is_collection"] is True
+    assert parsed["data"]["content_type"] == "mixed_carousel"
+    assert len(parsed["data"]["items"]) == 2

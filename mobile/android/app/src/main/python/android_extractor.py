@@ -1,5 +1,6 @@
 """Embedded Python extractor for Android (Chaquopy) using yt-dlp, gallery-dl, and HTML fallback."""
 
+import html as _html_lib
 from html.parser import HTMLParser
 import json
 import os
@@ -8,7 +9,7 @@ import re
 import ssl
 import sys
 from urllib.error import HTTPError, URLError
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse, urlunparse
 from urllib.request import Request, urlopen
 
 import certifi
@@ -786,6 +787,285 @@ class _HtmlLinkParser(HTMLParser):
             self._a_text.append(data)
 
 
+_SJS_RE = re.compile(r"<script\b[^>]*\bdata-sjs[^>]*>(\{.+?\})</script>", re.DOTALL)
+_IG_POST_RE = re.compile(r"instagram\.com/(?:[^/]+/)?(?:p|reel|reels|tv)/([^/?#]+)", re.IGNORECASE)
+_DROPPED_IG_QUERY = {"knvt", "igsh", "igshid", "fbclid"}
+
+
+def _clean_instagram_url(url):
+    host = urlparse(url).netloc.lower()
+    if not ("instagram.com" in host or host == "instagr.am"):
+        return url
+    parsed = urlparse(url)
+    path = re.sub(r"/reels/([^/]+)", r"/reel/\1", parsed.path, flags=re.IGNORECASE)
+    kept_q = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=False)
+        if k.lower() not in _DROPPED_IG_QUERY and not k.lower().startswith("utm_")
+    ]
+    return urlunparse(parsed._replace(path=path, query=urlencode(kept_q)))
+
+
+def _best_ig_candidate(node, key):
+    cands = node.get(key)
+    if not isinstance(cands, list) or not cands:
+        return None
+    best_url = None
+    best_score = -1
+    for item in cands:
+        if not isinstance(item, dict) or not item.get("url"):
+            continue
+        w = int(item.get("width") or 0)
+        h = int(item.get("height") or 0)
+        score = w * h if (w and h) else (w or h or int(item.get("type") or 0))
+        if score >= best_score:
+            best_score = score
+            best_url = str(item["url"])
+    return best_url
+
+
+def _find_ig_media_dict(obj):
+    if isinstance(obj, dict):
+        if isinstance(obj.get("if_not_gated_logged_out"), dict):
+            return obj["if_not_gated_logged_out"]
+        for key in ("xig_polaris_media", "xdt_shortcode_media", "shortcode_media"):
+            val = obj.get(key)
+            if isinstance(val, dict):
+                if isinstance(val.get("if_not_gated_logged_out"), dict):
+                    return val["if_not_gated_logged_out"]
+                if any(
+                    k in val
+                    for k in (
+                        "carousel_media",
+                        "edge_sidecar_to_children",
+                        "display_url",
+                        "video_url",
+                        "image_versions2",
+                    )
+                ):
+                    return val
+        if isinstance(obj.get("items"), list) and obj["items"] and isinstance(obj["items"][0], dict):
+            first = obj["items"][0]
+            if any(k in first for k in ("carousel_media", "image_versions2", "video_versions")):
+                return first
+        for v in obj.values():
+            found = _find_ig_media_dict(v)
+            if found is not None:
+                return found
+    elif isinstance(obj, list):
+        for elem in obj:
+            found = _find_ig_media_dict(elem)
+            if found is not None:
+                return found
+    return None
+
+
+def _ig_node_to_item(node, uploader, idx):
+    if not isinstance(node, dict):
+        return None
+    vid_url = node.get("video_url") or _best_ig_candidate(node, "video_versions")
+    img_vers = node.get("image_versions2") if isinstance(node.get("image_versions2"), dict) else {}
+    img_url = (
+        node.get("display_url")
+        or _best_ig_candidate(img_vers, "candidates")
+        or _best_ig_candidate(node, "display_resources")
+    )
+    is_vid = bool(vid_url) or node.get("is_video") is True or node.get("media_type") == 2
+    if is_vid and isinstance(vid_url, str) and vid_url.startswith("http"):
+        ext = Path(unquote(urlparse(vid_url).path)).suffix.lstrip(".").lower()
+        ext = ext if ext in {"mp4", "mov", "webm"} else "mp4"
+        thumb = img_url if isinstance(img_url, str) and img_url.startswith("http") else None
+        return {
+            "index": idx,
+            "url": vid_url,
+            "title": f"Video {idx} - {uploader}" if uploader else f"Video {idx}",
+            "ext": ext,
+            "media_type": "video",
+            "thumbnail_url": thumb,
+            "is_available": True,
+        }
+    if isinstance(img_url, str) and img_url.startswith("http"):
+        ext = Path(unquote(urlparse(img_url).path)).suffix.lstrip(".").lower()
+        ext = ext if ext in {"jpg", "jpeg", "png", "webp", "gif"} else "jpg"
+        return {
+            "index": idx,
+            "url": img_url,
+            "title": f"Photo {idx} - {uploader}" if uploader else f"Photo {idx}",
+            "ext": ext,
+            "media_type": "gif" if ext == "gif" else "image",
+            "thumbnail_url": img_url,
+            "is_available": True,
+        }
+    return None
+
+
+def _ig_items_to_data(items, title="Instagram Post", uploader=None):
+    if not items:
+        return None
+    if len(items) == 1:
+        it = items[0]
+        mtype = it["media_type"]
+        ext = it["ext"]
+        return {
+            "is_collection": False,
+            "extractor": "instagram_web",
+            "platform": "Instagram",
+            "content_type": mtype,
+            "title": title,
+            "uploader": uploader,
+            "thumbnail_url": it.get("thumbnail_url"),
+            "formats": [
+                _build_format_entry(
+                    format_id="original",
+                    ext=ext,
+                    quality_label=f"Original ({ext.upper()})",
+                    category="video_audio" if mtype == "video" else "original",
+                    has_video=(mtype == "video"),
+                    has_audio=(mtype == "video"),
+                    media_url=it["url"],
+                )
+            ],
+        }
+
+    has_video = any(i["media_type"] == "video" for i in items)
+    has_image = any(i["media_type"] in {"image", "gif"} for i in items)
+    col_type = "mixed_carousel" if (has_video and has_image) else ("playlist" if has_video else "gallery")
+    return {
+        "is_collection": True,
+        "extractor": "instagram_web",
+        "platform": "Instagram",
+        "content_type": col_type,
+        "title": title,
+        "uploader": uploader,
+        "thumbnail_url": next((i.get("thumbnail_url") for i in items if i.get("thumbnail_url")), None),
+        "items": items,
+    }
+
+
+def _parse_instagram_payload(payload):
+    media = _find_ig_media_dict(payload)
+    if not media:
+        return None
+    user_node = media.get("user") or media.get("owner") or {}
+    uploader = None
+    if isinstance(user_node, dict):
+        uploader = user_node.get("username") or user_node.get("full_name")
+        if uploader is not None:
+            uploader = str(uploader)
+
+    raw_children = []
+    if isinstance(media.get("carousel_media"), list):
+        raw_children = [c for c in media["carousel_media"] if isinstance(c, dict)]
+    elif isinstance(media.get("edge_sidecar_to_children"), dict):
+        edges = media["edge_sidecar_to_children"].get("edges") or []
+        raw_children = [e["node"] for e in edges if isinstance(e, dict) and isinstance(e.get("node"), dict)]
+
+    items = []
+    if raw_children:
+        for idx, child in enumerate(raw_children, start=1):
+            parsed = _ig_node_to_item(child, uploader, idx)
+            if parsed is not None:
+                items.append(parsed)
+    else:
+        single = _ig_node_to_item(media, uploader, 1)
+        if single is not None:
+            items.append(single)
+
+    if not items:
+        return None
+
+    cap = media.get("caption")
+    cap_txt = cap.get("text") if isinstance(cap, dict) else None
+    if not cap_txt and isinstance(media.get("edge_media_to_caption"), dict):
+        edges = media["edge_media_to_caption"].get("edges") or []
+        if edges and isinstance(edges[0], dict) and isinstance(edges[0].get("node"), dict):
+            cap_txt = edges[0]["node"].get("text")
+    default_title = f"Post by {uploader}" if uploader else "Instagram Post"
+    title = str(cap_txt).splitlines()[0][:120].strip() if cap_txt else default_title
+    return _ig_items_to_data(items, title=title or default_title, uploader=uploader)
+
+
+def _parse_instagram_html(raw_html):
+    for m in _SJS_RE.finditer(raw_html):
+        try:
+            data = json.loads(m.group(1))
+        except Exception:
+            continue
+        parsed = _parse_instagram_payload(data)
+        if parsed is not None:
+            return parsed
+
+    gql_m = re.search(r'"gql_data"\s*:\s*(\{.+?\})\s*,\s*"[a-zA-Z0-9_]+"', raw_html, re.DOTALL)
+    if gql_m:
+        try:
+            parsed = _parse_instagram_payload(json.loads(gql_m.group(1)))
+            if parsed is not None:
+                return parsed
+        except Exception:
+            pass
+
+    unescaped = raw_html.replace(r"\/", "/").replace(r"\u0026", "&")
+    vid_urls = list(dict.fromkeys(re.findall(r'"video_url"\s*:\s*"(https?://[^"]+)"', unescaped)))
+    disp_urls = list(
+        dict.fromkeys(
+            u
+            for u in re.findall(r'"display_url"\s*:\s*"(https?://[^"]+)"', unescaped)
+            if "profile_pic" not in u and "/s150x150/" not in u and "/s320x320/" not in u
+        )
+    )
+    items = []
+    idx = 1
+    for vu in vid_urls:
+        vc = _html_lib.unescape(vu)
+        ext = Path(unquote(urlparse(vc).path)).suffix.lstrip(".").lower()
+        items.append(
+            {
+                "index": idx,
+                "url": vc,
+                "title": f"Video {idx}",
+                "ext": ext if ext in {"mp4", "mov", "webm"} else "mp4",
+                "media_type": "video",
+                "thumbnail_url": _html_lib.unescape(disp_urls[0]) if disp_urls else None,
+                "is_available": True,
+            }
+        )
+        idx += 1
+    for du in disp_urls:
+        dc = _html_lib.unescape(du)
+        ext = Path(unquote(urlparse(dc).path)).suffix.lstrip(".").lower()
+        items.append(
+            {
+                "index": idx,
+                "url": dc,
+                "title": f"Photo {idx}",
+                "ext": ext if ext in {"jpg", "jpeg", "png", "webp", "gif"} else "jpg",
+                "media_type": "gif" if ext == "gif" else "image",
+                "thumbnail_url": dc,
+                "is_available": True,
+            }
+        )
+        idx += 1
+
+    if not items:
+        img_m = re.search(r'<img[^>]+class="[^"]*EmbeddedMediaImage[^"]*"[^>]+src="([^"]+)"', raw_html)
+        if img_m:
+            iu = _html_lib.unescape(img_m.group(1))
+            ext = Path(unquote(urlparse(iu).path)).suffix.lstrip(".").lower()
+            ext = ext if ext in {"jpg", "jpeg", "png", "webp", "gif"} else "jpg"
+            items.append(
+                {
+                    "index": 1,
+                    "url": iu,
+                    "title": "Instagram Photo",
+                    "ext": ext,
+                    "media_type": "gif" if ext == "gif" else "image",
+                    "thumbnail_url": iu,
+                    "is_available": True,
+                }
+            )
+    return _ig_items_to_data(items)
+
+
 def _try_webpage_html(url, timeout=20.0):
     ctx = ssl.create_default_context(cafile=certifi.where())
     req = Request(
@@ -840,19 +1120,46 @@ def _try_webpage_html(url, timeout=20.0):
                 ordered.append((u, lbl))
 
     if not ordered:
+        if "instagram.com" in domain:
+            ig_data = _parse_instagram_html(html)
+            if ig_data is not None:
+                return {"data": ig_data}
+            slug_m = _IG_POST_RE.search(url) or _IG_POST_RE.search(final_url)
+            if slug_m:
+                slug = slug_m.group(1)
+                for suffix in ("embed/captioned/", "embed/"):
+                    emb_url = f"https://www.instagram.com/p/{slug}/{suffix}"
+                    try:
+                        emb_req = Request(
+                            emb_url,
+                            headers={
+                                "User-Agent": (
+                                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                                ),
+                                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                            },
+                        )
+                        with urlopen(emb_req, timeout=float(timeout), context=ctx) as eresp:
+                            emb_html = eresp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+                        ig_data = _parse_instagram_html(emb_html)
+                        if ig_data is not None:
+                            return {"data": ig_data}
+                    except Exception:
+                        continue
+            return {
+                "restricted_error": (
+                    "Instagram restricted anonymous access or requires login for this post. "
+                    "Sign in via Instagram in-app browser or try again later."
+                ),
+                "is_instagram": True,
+                "needs_webview": True,
+            }
         if "scribd.com" in domain:
             return {
                 "restricted_error": (
                     "Scribd does not expose a direct public PDF download for this page "
                     "(requires an authorized Scribd account/subscription)."
-                )
-            }
-        if "instagram.com" in domain:
-            return {
-                "restricted_error": (
-                    "Instagram restricted anonymous access or rate-limited this request. "
-                    "Try again later, or import your browser cookies.txt in Settings -> Advanced "
-                    "for login-protected posts."
                 )
             }
         return None
@@ -906,16 +1213,17 @@ def analyze_url_json(
     try:
         res = None
         last_err = None
-        is_instagram = "instagram.com" in urlparse(url).netloc.lower()
+        target_url = _clean_instagram_url(url)
+        is_instagram = "instagram.com" in urlparse(target_url).netloc.lower()
         has_cookies = bool(cookies_path and os.path.isfile(cookies_path))
-        prefer_gallery = bool(_IMAGE_CAROUSEL_RE.search(url)) and (not is_instagram or has_cookies)
+        prefer_gallery = bool(_IMAGE_CAROUSEL_RE.search(target_url)) and (not is_instagram or has_cookies)
 
         steps = (
             (_try_gallery_dl, _try_ytdlp) if prefer_gallery else (_try_ytdlp, _try_gallery_dl)
         )
         for fn in steps:
             try:
-                res = fn(url, proxy_url=proxy_url, timeout=timeout, cookies_path=cookies_path)
+                res = fn(target_url, proxy_url=proxy_url, timeout=timeout, cookies_path=cookies_path)
                 if res is not None:
                     return json.dumps({"ok": True, "data": res})
             except Exception as exc:
@@ -924,7 +1232,7 @@ def analyze_url_json(
         # Universal yt-dlp generic fallback (arbitrary HTML5 video/audio websites)
         try:
             res = _try_ytdlp(
-                url,
+                target_url,
                 proxy_url=proxy_url,
                 timeout=timeout,
                 allow_generic=True,
@@ -935,8 +1243,8 @@ def analyze_url_json(
         except Exception as exc:
             last_err = str(exc)
 
-        # Universal HTML parser fallback (PDFs, documents, archives, OpenGraph media)
-        web = _try_webpage_html(url, timeout=timeout)
+        # Universal HTML parser fallback (PDFs, documents, archives, OpenGraph & Instagram embed)
+        web = _try_webpage_html(target_url, timeout=timeout)
         if isinstance(web, dict):
             if web.get("redirect_direct_url"):
                 return json.dumps(
@@ -951,15 +1259,104 @@ def analyze_url_json(
                     {
                         "ok": False,
                         "fallback_direct": False,
+                        "is_instagram": bool(web.get("is_instagram") or is_instagram),
+                        "needs_webview": bool(web.get("needs_webview") or is_instagram),
+                        "clean_url": target_url,
                         "error": web["restricted_error"],
                     }
                 )
             if web.get("data"):
                 return json.dumps({"ok": True, "data": web["data"]})
 
+        if is_instagram:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "fallback_direct": False,
+                    "is_instagram": True,
+                    "needs_webview": True,
+                    "clean_url": target_url,
+                    "error": last_err
+                    or "Instagram restricted anonymous access or requires login for this post.",
+                }
+            )
+
         return json.dumps({"ok": False, "fallback_direct": True, "error": last_err or ""})
     except Exception as exc:
         return json.dumps({"ok": False, "fallback_direct": True, "error": str(exc)})
+
+
+def parse_instagram_webview_payload_json(url: str, raw_payload: str) -> str:
+    """Normalize JSON, HTML script data, or DOM media URLs returned by Android WebView."""
+    try:
+        payload_obj = json.loads(raw_payload)
+    except Exception:
+        parsed = _parse_instagram_html(raw_payload)
+        if parsed is not None:
+            return json.dumps({"ok": True, "data": parsed})
+        return json.dumps({"ok": False, "error": "Could not parse Instagram WebView response."})
+
+    if isinstance(payload_obj, dict):
+        for candidate_key in ("graphql", "polaris"):
+            sub = payload_obj.get(candidate_key)
+            if sub:
+                parsed = _parse_instagram_payload(sub)
+                if parsed is not None:
+                    return json.dumps({"ok": True, "data": parsed})
+
+        sjs_list = payload_obj.get("sjs")
+        if isinstance(sjs_list, list):
+            for entry in sjs_list:
+                try:
+                    node = json.loads(entry) if isinstance(entry, str) else entry
+                except Exception:
+                    continue
+                parsed = _parse_instagram_payload(node)
+                if parsed is not None:
+                    return json.dumps({"ok": True, "data": parsed})
+
+        dom_items = payload_obj.get("dom_media")
+        if isinstance(dom_items, list) and dom_items:
+            norm_items = []
+            seen = set()
+            for m in dom_items:
+                if not isinstance(m, dict):
+                    continue
+                mu = str(m.get("url") or "").strip()
+                mtype = "video" if m.get("type") == "video" else "image"
+                if not mu.startswith("http") or mu in seen:
+                    continue
+                seen.add(mu)
+                idx = len(norm_items) + 1
+                ext = Path(unquote(urlparse(mu).path)).suffix.lstrip(".").lower()
+                if mtype == "video":
+                    ext = ext if ext in {"mp4", "mov", "webm"} else "mp4"
+                else:
+                    ext = ext if ext in {"jpg", "jpeg", "png", "webp", "gif"} else "jpg"
+                norm_items.append(
+                    {
+                        "index": idx,
+                        "url": mu,
+                        "title": f"{'Video' if mtype == 'video' else 'Photo'} {idx}",
+                        "ext": ext,
+                        "media_type": mtype,
+                        "thumbnail_url": None if mtype == "video" else mu,
+                        "is_available": True,
+                    }
+                )
+            data = _ig_items_to_data(
+                norm_items,
+                title=str(payload_obj.get("title") or "Instagram Post"),
+                uploader=payload_obj.get("uploader"),
+            )
+            if data is not None:
+                return json.dumps({"ok": True, "data": data})
+
+        parsed = _parse_instagram_payload(payload_obj)
+        if parsed is not None:
+            return json.dumps({"ok": True, "data": parsed})
+
+    return json.dumps({"ok": False, "error": "No downloadable Instagram media found."})
 
 
 def get_diagnostics_json() -> str:

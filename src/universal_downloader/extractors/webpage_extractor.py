@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import re
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlparse
@@ -26,6 +25,13 @@ from universal_downloader.core.exceptions import (
 )
 from universal_downloader.extractors.base import BaseExtractor
 from universal_downloader.extractors.direct_extractor import DirectHttpExtractor
+from universal_downloader.extractors.instagram_utils import (
+    InstagramExtractedPost,
+    clean_instagram_url,
+    extract_instagram_slug,
+    extract_media_from_instagram_html,
+    is_instagram_url,
+)
 from universal_downloader.models.media import FormatOption, MediaMetadata
 from universal_downloader.models.playlist import AnalysisResult, PlaylistInfo, PlaylistItem
 from universal_downloader.utils.file_utils import classify_extension, sanitize_filename
@@ -192,16 +198,25 @@ class WebPageExtractor(BaseExtractor):
         if cancel_event and cancel_event.is_set():
             raise AnalysisCancelledError("URL analysis was cancelled.")
 
+        target_url = clean_instagram_url(url)
+
         # 1. Try yt-dlp generic extractor for HTML5 players, RSS, and embedded videos
-        yt_res = await self._try_ytdlp_generic(url, cancel_event, proxy_url, timeout)
+        yt_res = await self._try_ytdlp_generic(target_url, cancel_event, proxy_url, timeout)
         if yt_res is not None:
             return yt_res
 
         # 2. Fetch and inspect public HTML for PDFs, documents, archives, and OpenGraph media
         html, final_url, status_code = await self._fetch_html(
-            url, cancel_event, proxy_url, timeout
+            target_url, cancel_event, proxy_url, timeout
         )
         domain = extract_domain(final_url)
+
+        if is_instagram_url(target_url) or "instagram.com" in domain:
+            ig_res = await self._try_instagram_html_and_embed(
+                url, html, final_url, cancel_event, proxy_url, timeout
+            )
+            if ig_res is not None:
+                return ig_res
 
         if status_code in (401, 403):
             if "scribd.com" in domain:
@@ -464,7 +479,129 @@ class WebPageExtractor(BaseExtractor):
             ) from exc
 
 
-def extract_instagram_slug(url: str) -> str | None:
-    """Helper to detect Instagram post/reel URLs."""
-    m = re.search(r"instagram\.com/(?:p|reel|tv)/([^/?#]+)", url, re.IGNORECASE)
-    return m.group(1) if m else None
+    async def _try_instagram_html_and_embed(
+        self,
+        orig_url: str,
+        initial_html: str,
+        final_url: str,
+        cancel_event: asyncio.Event | None,
+        proxy_url: str,
+        timeout: float,
+    ) -> AnalysisResult | None:
+        post = extract_media_from_instagram_html(initial_html, final_url)
+        if post is None:
+            slug = extract_instagram_slug(orig_url) or extract_instagram_slug(final_url)
+            if slug:
+                for suffix in ("embed/captioned/", "embed/"):
+                    embed_url = f"https://www.instagram.com/p/{slug}/{suffix}"
+                    try:
+                        emb_html, emb_final, emb_status = await self._fetch_html(
+                            embed_url, cancel_event, proxy_url, timeout
+                        )
+                    except (NetworkDisconnectedError, ContentUnavailableError):
+                        continue
+                    if emb_status < 400 and emb_html:
+                        post = extract_media_from_instagram_html(emb_html, emb_final)
+                        if post is not None:
+                            break
+        if post is None:
+            return None
+        return self._instagram_post_to_result(orig_url, post)
+
+    def _instagram_post_to_result(
+        self, orig_url: str, post: InstagramExtractedPost
+    ) -> AnalysisResult:
+        if len(post.items) == 1:
+            it = post.items[0]
+            ctype = (
+                ContentType.SINGLE_VIDEO
+                if it.media_type == "video"
+                else (ContentType.GIF if it.ext == "gif" else ContentType.SINGLE_IMAGE)
+            )
+            stem = sanitize_filename(Path(post.title).stem or post.title)
+            return AnalysisResult(
+                url=orig_url,
+                extractor=self.name,
+                is_collection=False,
+                media=MediaMetadata(
+                    url=it.url,
+                    extractor="instagram_web",
+                    platform="Instagram",
+                    content_type=ctype,
+                    title=post.title,
+                    uploader=post.uploader,
+                    thumbnail_url=it.thumbnail_url,
+                    original_ext=it.ext,
+                    formats=[
+                        FormatOption(
+                            format_id="original",
+                            ext=it.ext,
+                            quality_label=f"Original ({it.ext.upper()})",
+                            has_video=(it.media_type == "video"),
+                            has_audio=(it.media_type == "video"),
+                            media_url=it.url,
+                        )
+                    ],
+                    direct_url=it.url,
+                    filename_hint=f"{stem}.{it.ext}",
+                ),
+            )
+
+        items: list[PlaylistItem] = []
+        has_video = False
+        for idx, it in enumerate(post.items, start=1):
+            if it.media_type == "video":
+                has_video = True
+                ctype = ContentType.SINGLE_VIDEO
+            else:
+                ctype = ContentType.GIF if it.ext == "gif" else ContentType.SINGLE_IMAGE
+            safe_title = sanitize_filename(it.title or f"Item {idx}")
+            meta = MediaMetadata(
+                url=it.url,
+                extractor="instagram_web",
+                platform="Instagram",
+                content_type=ctype,
+                title=safe_title,
+                uploader=post.uploader,
+                thumbnail_url=it.thumbnail_url,
+                original_ext=it.ext,
+                formats=[
+                    FormatOption(
+                        format_id="original",
+                        ext=it.ext,
+                        quality_label=f"Original ({it.ext.upper()})",
+                        has_video=(it.media_type == "video"),
+                        has_audio=(it.media_type == "video"),
+                        media_url=it.url,
+                    )
+                ],
+                direct_url=it.url,
+                filename_hint=f"{Path(safe_title).stem}.{it.ext}",
+            )
+            items.append(
+                PlaylistItem(
+                    index=idx,
+                    url=it.url,
+                    title=safe_title,
+                    thumbnail_url=it.thumbnail_url,
+                    is_available=True,
+                    selected=True,
+                    metadata=meta,
+                )
+            )
+        return AnalysisResult(
+            url=orig_url,
+            extractor=self.name,
+            is_collection=True,
+            playlist=PlaylistInfo(
+                url=orig_url,
+                extractor="instagram_web",
+                platform="Instagram",
+                content_type=ContentType.PLAYLIST if has_video else ContentType.GALLERY,
+                title=post.title,
+                uploader=post.uploader,
+                thumbnail_url=post.thumbnail_url,
+                item_count=len(items),
+                items=items,
+            ),
+        )

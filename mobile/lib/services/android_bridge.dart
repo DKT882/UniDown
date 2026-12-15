@@ -185,4 +185,31 @@ class AndroidBridge {
       await _method.invokeMethod('showNotification', {'title': title, 'message': message});
     } catch (_) {}
   }
+
+  static Future<Map<String, dynamic>> extractInstagramWithWebView(String url) async {
+    try {
+      final rawJson = await _method.invokeMethod<String>('extractInstagramWithWebView', {
+        'url': url,
+      });
+      if (rawJson == null || rawJson.isEmpty) {
+        return {'ok': false, 'error': 'Empty browser response.'};
+      }
+      return jsonDecode(rawJson) as Map<String, dynamic>;
+    } catch (e) {
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  static Future<({String path, String label})?> signInInstagramWebView() async {
+    try {
+      final raw = await _method.invokeMethod<Map<Object?, Object?>>('signInInstagramWebView');
+      if (raw == null) return null;
+      final path = raw['path']?.toString() ?? '';
+      final label = raw['label']?.toString() ?? 'Instagram Session';
+      if (path.isEmpty) return null;
+      return (path: path, label: label);
+    } catch (_) {
+      return null;
+    }
+  }
 }

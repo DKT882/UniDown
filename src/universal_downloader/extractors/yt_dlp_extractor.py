@@ -17,6 +17,7 @@ from universal_downloader.core.exceptions import (
     UnsupportedURLError,
 )
 from universal_downloader.extractors.base import BaseExtractor
+from universal_downloader.extractors.instagram_utils import clean_instagram_url, is_instagram_url
 from universal_downloader.models.media import FormatOption, MediaMetadata, SubtitleTrack
 from universal_downloader.models.playlist import AnalysisResult, PlaylistInfo, PlaylistItem
 from universal_downloader.utils.file_utils import sanitize_filename
@@ -76,7 +77,8 @@ class YtDlpExtractor(BaseExtractor):
         timeout: float,
         cookies_file: str = "",
     ) -> dict[str, Any]:
-        is_instagram = "instagram.com" in extract_domain(url)
+        clean_url = clean_instagram_url(url)
+        is_instagram = is_instagram_url(clean_url)
         ydl_opts: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
@@ -114,7 +116,7 @@ class YtDlpExtractor(BaseExtractor):
 
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
+                info = ydl.extract_info(clean_url, download=False)
         except AnalysisCancelledError:
             raise
         except DownloadError as exc:

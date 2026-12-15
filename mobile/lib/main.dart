@@ -825,6 +825,30 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                                   textAlign: TextAlign.center,
                                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                                 ),
+                                if (_urlController.text.toLowerCase().contains('instagram.com') ||
+                                    _errorText!.toLowerCase().contains('instagram')) ...[
+                                  const SizedBox(height: 8),
+                                  OutlinedButton.icon(
+                                    onPressed: _analyzing
+                                        ? null
+                                        : () async {
+                                            final signedIn =
+                                                await AndroidBridge.signInInstagramWebView();
+                                            if (signedIn != null && mounted) {
+                                              widget.engine.settings.cookiesFilePath =
+                                                  signedIn.path;
+                                              widget.engine.settings.cookiesLabel =
+                                                  signedIn.label;
+                                              await widget.engine.saveSettings(
+                                                widget.engine.settings,
+                                              );
+                                              await _analyzeUrl(_urlController.text.trim());
+                                            }
+                                          },
+                                    icon: const Icon(Icons.login_rounded, size: 18),
+                                    label: const Text('Sign in to Instagram (Browser)'),
+                                  ),
+                                ],
                                 if (_errorDetails != null && _errorDetails != _errorText) ...[
                                   TextButton(
                                     onPressed: () =>
@@ -1824,6 +1848,17 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   trailing: Wrap(
                     spacing: 4,
                     children: [
+                      OutlinedButton(
+                        onPressed: () async {
+                          final signedIn = await AndroidBridge.signInInstagramWebView();
+                          if (signedIn != null) {
+                            s.cookiesFilePath = signedIn.path;
+                            s.cookiesLabel = signedIn.label;
+                            await widget.engine.saveSettings(s);
+                          }
+                        },
+                        child: const Text('Instagram'),
+                      ),
                       OutlinedButton(
                         onPressed: () async {
                           final picked = await AndroidBridge.pickCookiesFile();

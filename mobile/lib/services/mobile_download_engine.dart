@@ -36,7 +36,7 @@ class _TokenBucket {
 
 /// Persistent multi-connection download engine with network recovery, speed limits, and MediaMuxer merging.
 class MobileDownloadEngine {
-  static const String appVersion = '1.0.08';
+  static const String appVersion = '1.0.09';
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/DKT882/UniDown/releases/latest';
   static const String releasesPageUrl = 'https://github.com/DKT882/UniDown/releases/latest';
@@ -312,49 +312,68 @@ class MobileDownloadEngine {
           (pyResult['redirect_direct_url'] as String).isNotEmpty) {
         return _probeDirectHttp(pyResult['redirect_direct_url'] as String);
       }
+      if (pyResult['ok'] == true && pyResult['data'] is Map<String, dynamic>) {
+        return _buildAnalysisResult(url, uri, pyResult['data'] as Map<String, dynamic>);
+      }
+
+      final isInstagram = pyResult['is_instagram'] == true ||
+          uri.host.toLowerCase().contains('instagram.com') ||
+          uri.host.toLowerCase() == 'instagr.am';
+      if (isInstagram || pyResult['needs_webview'] == true) {
+        final wvUrl = (pyResult['clean_url'] as String?) ?? url;
+        final wvResult = await AndroidBridge.extractInstagramWithWebView(wvUrl);
+        if (wvResult['ok'] == true && wvResult['data'] is Map<String, dynamic>) {
+          return _buildAnalysisResult(url, uri, wvResult['data'] as Map<String, dynamic>);
+        }
+      }
+
       if (pyResult['fallback_direct'] == false &&
           pyResult['error'] is String &&
           (pyResult['error'] as String).isNotEmpty) {
         throw Exception(pyResult['error'] as String);
       }
-      if (pyResult['ok'] == true && pyResult['data'] is Map<String, dynamic>) {
-        final data = pyResult['data'] as Map<String, dynamic>;
-        final isCol = data['is_collection'] == true;
-        final formatsJson = (data['formats'] as List?) ?? const [];
-        final subsJson = (data['subtitles'] as List?) ?? const [];
-        final itemsJson = (data['items'] as List?) ?? const [];
-
-        return MobileAnalysisResult(
-          originalUrl: url,
-          isCollection: isCol,
-          extractor: (data['extractor'] ?? 'yt_dlp').toString(),
-          platform: (data['platform'] ?? uri.host).toString(),
-          contentType: (data['content_type'] ?? 'video').toString(),
-          title: (data['title'] ?? 'Untitled').toString(),
-          description: data['description']?.toString(),
-          uploader: data['uploader']?.toString(),
-          durationSeconds: data['duration_seconds'] is num
-              ? (data['duration_seconds'] as num).toDouble()
-              : null,
-          thumbnailUrl: data['thumbnail_url']?.toString(),
-          supportsRange: true,
-          formats: formatsJson
-              .whereType<Map<String, dynamic>>()
-              .map(MobileFormatOption.fromJson)
-              .toList(),
-          subtitles: subsJson
-              .whereType<Map<String, dynamic>>()
-              .map(MobileSubtitleTrack.fromJson)
-              .toList(),
-          items: itemsJson
-              .whereType<Map<String, dynamic>>()
-              .map(MobilePlaylistItem.fromJson)
-              .toList(),
-        );
-      }
     }
 
     return _probeDirectHttp(url);
+  }
+
+  MobileAnalysisResult _buildAnalysisResult(
+    String url,
+    Uri uri,
+    Map<String, dynamic> data,
+  ) {
+    final isCol = data['is_collection'] == true;
+    final formatsJson = (data['formats'] as List?) ?? const [];
+    final subsJson = (data['subtitles'] as List?) ?? const [];
+    final itemsJson = (data['items'] as List?) ?? const [];
+
+    return MobileAnalysisResult(
+      originalUrl: url,
+      isCollection: isCol,
+      extractor: (data['extractor'] ?? 'yt_dlp').toString(),
+      platform: (data['platform'] ?? uri.host).toString(),
+      contentType: (data['content_type'] ?? 'video').toString(),
+      title: (data['title'] ?? 'Untitled').toString(),
+      description: data['description']?.toString(),
+      uploader: data['uploader']?.toString(),
+      durationSeconds: data['duration_seconds'] is num
+          ? (data['duration_seconds'] as num).toDouble()
+          : null,
+      thumbnailUrl: data['thumbnail_url']?.toString(),
+      supportsRange: true,
+      formats: formatsJson
+          .whereType<Map<String, dynamic>>()
+          .map(MobileFormatOption.fromJson)
+          .toList(),
+      subtitles: subsJson
+          .whereType<Map<String, dynamic>>()
+          .map(MobileSubtitleTrack.fromJson)
+          .toList(),
+      items: itemsJson
+          .whereType<Map<String, dynamic>>()
+          .map(MobilePlaylistItem.fromJson)
+          .toList(),
+    );
   }
 
   Future<MobileAnalysisResult> _probeDirectHttp(String url) async {
