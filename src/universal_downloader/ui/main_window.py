@@ -101,25 +101,32 @@ class _RootBackdropWidget(QWidget):
                 grad.setColorAt(0.5, QColor("#11192E"))
                 grad.setColorAt(1.0, QColor("#17152B"))
             else:
-                grad.setColorAt(0.0, QColor("#E9F0FC"))
-                grad.setColorAt(0.5, QColor("#F6F8FD"))
-                grad.setColorAt(1.0, QColor("#EDEAF9"))
+                grad.setColorAt(0.0, QColor("#D8E3F6"))
+                grad.setColorAt(0.5, QColor("#E8EFFA"))
+                grad.setColorAt(1.0, QColor("#E1DCF4"))
             painter.fillRect(rect, grad)
 
             radius = max(self.width(), self.height()) * 0.65
             orb1 = QRadialGradient(self.width() * 0.18, self.height() * 0.15, radius)
             orb1.setColorAt(
-                0.0, QColor(59, 130, 246, 70 if self._is_dark else 55)
+                0.0, QColor(59, 130, 246, 75 if self._is_dark else 58)
             )
             orb1.setColorAt(1.0, QColor(59, 130, 246, 0))
             painter.fillRect(rect, orb1)
 
             orb2 = QRadialGradient(self.width() * 0.85, self.height() * 0.82, radius)
             orb2.setColorAt(
-                0.0, QColor(139, 92, 246, 65 if self._is_dark else 48)
+                0.0, QColor(139, 92, 246, 68 if self._is_dark else 50)
             )
             orb2.setColorAt(1.0, QColor(139, 92, 246, 0))
             painter.fillRect(rect, orb2)
+
+            if self._is_dark:
+                fog = QRadialGradient(self.width() * 0.5, self.height() * 0.42, radius * 0.9)
+                fog.setColorAt(0.0, QColor(255, 255, 255, 30))
+                fog.setColorAt(0.6, QColor(255, 255, 255, 10))
+                fog.setColorAt(1.0, QColor(255, 255, 255, 0))
+                painter.fillRect(rect, fog)
             return
 
         super().paintEvent(event)
@@ -138,7 +145,7 @@ class MainWindow(QMainWindow):
         if not self._app_icon.isNull():
             self.setWindowIcon(self._app_icon)
         self.resize(1080, 740)
-        self.setMinimumSize(860, 580)
+        self.setMinimumSize(680, 500)
 
         self._root_backdrop = _RootBackdropWidget()
         self.setCentralWidget(self._root_backdrop)

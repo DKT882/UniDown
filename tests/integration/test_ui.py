@@ -543,3 +543,23 @@ async def test_notification_toggles_and_update_checker(ui_window, tmp_db) -> Non
         assert "v9.9.99" in window.update_nav_btn.text()
     finally:
         await server.stop()
+
+
+def test_settings_responsive_on_small_window(qtbot, ui_window) -> None:
+    window, _controller, _queue = ui_window
+    window.resize(700, 520)
+    window.show()
+    window.show_screen("settings")
+    qtbot.wait(50)
+
+    settings_screen = window.settings_screen
+    for ctrl in (
+        settings_screen.theme_combo,
+        settings_screen.custom_bg_edit,
+        settings_screen.download_dir_edit,
+        settings_screen.template_edit,
+        settings_screen.duplicate_combo,
+        settings_screen.check_updates_btn,
+        settings_screen.open_update_btn,
+    ):
+        assert ctrl.height() >= 34

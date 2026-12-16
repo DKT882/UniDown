@@ -12,6 +12,16 @@ QMainWindow, QWidget#RootContainer {
     font-family: "Segoe UI", "Inter", "Ubuntu", sans-serif;
     font-size: 13px;
 }
+QLabel, QCheckBox, QRadioButton, QListView, QTableView {
+    color: #181A1F;
+    background-color: transparent;
+}
+QComboBox QAbstractItemView {
+    background-color: #FFFFFF;
+    color: #181A1F;
+    selection-background-color: #155EEF;
+    selection-color: #FFFFFF;
+}
 QFrame#TopNavBar {
     background-color: #FFFFFF;
     border-bottom: 1px solid #E4E7EC;
@@ -37,7 +47,8 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     color: #101828;
     border: 1px solid #D0D5DD;
     border-radius: 8px;
-    padding: 8px 12px;
+    padding: 7px 12px;
+    min-height: 20px;
 }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
     border: 2px solid #155EEF;
@@ -109,9 +120,27 @@ QProgressBar::chunk {
     background-color: #155EEF;
     border-radius: 4px;
 }
-QScrollArea {
+QScrollArea,
+QScrollArea > QWidget,
+QScrollArea > QWidget > QWidget,
+QWidget#qt_scrollarea_viewport {
     border: none;
     background-color: transparent;
+}
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 4px 2px 4px 2px;
+}
+QScrollBar::handle:vertical {
+    background: rgba(100, 116, 139, 110);
+    border-radius: 4px;
+    min-height: 28px;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    height: 0px;
+    background: transparent;
 }
 QTabWidget::pane {
     border: 1px solid #E4E7EC;
@@ -162,7 +191,8 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     color: #F2F4F7;
     border: 1px solid #2E3442;
     border-radius: 8px;
-    padding: 8px 12px;
+    padding: 7px 12px;
+    min-height: 20px;
 }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
     border: 2px solid #528BFF;
@@ -234,9 +264,27 @@ QProgressBar::chunk {
     background-color: #528BFF;
     border-radius: 4px;
 }
-QScrollArea {
+QScrollArea,
+QScrollArea > QWidget,
+QScrollArea > QWidget > QWidget,
+QWidget#qt_scrollarea_viewport {
     border: none;
     background-color: transparent;
+}
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 4px 2px 4px 2px;
+}
+QScrollBar::handle:vertical {
+    background: rgba(100, 116, 139, 110);
+    border-radius: 4px;
+    min-height: 28px;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    height: 0px;
+    background: transparent;
 }
 QTabWidget::pane {
     border: 1px solid #262B36;
@@ -253,7 +301,7 @@ QTabBar::tab:selected {
     color: #84ADFF;
     border-bottom: 2px solid #84ADFF;
 }
-QCheckBox, QRadioButton, QListView, QTableView {
+QLabel, QCheckBox, QRadioButton, QListView, QTableView {
     color: #F2F4F7;
     background-color: transparent;
 }
@@ -269,35 +317,37 @@ QWidget#RootContainer, QStackedWidget {
     background-color: transparent;
 }
 QFrame#TopNavBar {
-    background-color: rgba(255, 255, 255, 190);
-    border-bottom: 1px solid rgba(255, 255, 255, 230);
+    background-color: rgba(220, 229, 245, 205);
+    border-bottom: 1px solid rgba(148, 163, 184, 130);
 }
 QFrame.Card {
-    background-color: rgba(255, 255, 255, 190);
-    border: 1px solid rgba(255, 255, 255, 235);
+    background-color: rgba(224, 233, 248, 198);
+    border: 1px solid rgba(148, 163, 184, 135);
     border-radius: 14px;
 }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit {
-    background-color: rgba(255, 255, 255, 205);
-    border: 1px solid rgba(208, 213, 221, 190);
+    background-color: rgba(239, 244, 252, 228);
+    border: 1px solid rgba(148, 163, 184, 150);
+    min-height: 20px;
 }
 QTabWidget::pane {
-    background-color: rgba(255, 255, 255, 185);
-    border: 1px solid rgba(255, 255, 255, 230);
+    background-color: rgba(224, 233, 248, 198);
+    border: 1px solid rgba(148, 163, 184, 135);
     border-radius: 12px;
 }
 QPushButton.SecondaryButton {
-    background-color: rgba(255, 255, 255, 200);
-    border: 1px solid rgba(208, 213, 221, 200);
+    background-color: rgba(234, 240, 250, 224);
+    border: 1px solid rgba(148, 163, 184, 145);
+    min-height: 20px;
 }
 QPushButton.SecondaryButton:hover {
-    background-color: rgba(255, 255, 255, 235);
+    background-color: rgba(216, 226, 244, 242);
 }
 QPushButton.NavButton:hover {
-    background-color: rgba(255, 255, 255, 140);
+    background-color: rgba(148, 163, 184, 42);
 }
 QPushButton.NavButton[active="true"] {
-    background-color: rgba(21, 94, 239, 32);
+    background-color: rgba(21, 94, 239, 36);
     color: #155EEF;
 }
 """
@@ -307,36 +357,40 @@ QWidget#RootContainer, QStackedWidget {
     background-color: transparent;
 }
 QFrame#TopNavBar {
-    background-color: rgba(18, 22, 34, 175);
-    border-bottom: 1px solid rgba(255, 255, 255, 28);
+    background-color: rgba(255, 255, 255, 24);
+    border-bottom: 1px solid rgba(255, 255, 255, 52);
 }
 QFrame.Card {
-    background-color: rgba(20, 25, 38, 175);
-    border: 1px solid rgba(255, 255, 255, 34);
+    background-color: rgba(255, 255, 255, 26);
+    border: 1px solid rgba(255, 255, 255, 58);
     border-radius: 14px;
 }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit {
-    background-color: rgba(22, 27, 42, 195);
-    border: 1px solid rgba(255, 255, 255, 36);
+    background-color: rgba(255, 255, 255, 32);
+    border: 1px solid rgba(255, 255, 255, 60);
+    color: #F9FAFB;
+    min-height: 20px;
 }
 QTabWidget::pane {
-    background-color: rgba(20, 25, 38, 175);
-    border: 1px solid rgba(255, 255, 255, 32);
+    background-color: rgba(255, 255, 255, 24);
+    border: 1px solid rgba(255, 255, 255, 56);
     border-radius: 12px;
 }
 QPushButton.SecondaryButton {
-    background-color: rgba(28, 34, 52, 190);
-    border: 1px solid rgba(255, 255, 255, 34);
+    background-color: rgba(255, 255, 255, 34);
+    border: 1px solid rgba(255, 255, 255, 64);
+    color: #F9FAFB;
+    min-height: 20px;
 }
 QPushButton.SecondaryButton:hover {
-    background-color: rgba(40, 48, 72, 220);
+    background-color: rgba(255, 255, 255, 52);
 }
 QPushButton.NavButton:hover {
-    background-color: rgba(255, 255, 255, 22);
+    background-color: rgba(255, 255, 255, 28);
 }
 QPushButton.NavButton[active="true"] {
-    background-color: rgba(82, 139, 255, 45);
-    color: #84ADFF;
+    background-color: rgba(255, 255, 255, 42);
+    color: #FFFFFF;
 }
 """
 

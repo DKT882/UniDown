@@ -819,10 +819,14 @@ class _DownloadListItemState extends State<DownloadListItem> {
         const TextStyle(fontWeight: FontWeight.w600, fontSize: 14);
 
     final bgColor = s.glassEffect
-        ? (isDark ? Colors.white.withValues(alpha: 0.08) : Colors.white.withValues(alpha: 0.72))
+        ? (isDark
+            ? Colors.white.withValues(alpha: 0.11)
+            : const Color(0xFFDCE6F7).withValues(alpha: 0.72))
         : cs.surfaceContainerLow;
     final borderColor = s.glassEffect
-        ? (isDark ? Colors.white.withValues(alpha: 0.15) : Colors.white.withValues(alpha: 0.85))
+        ? (isDark
+            ? Colors.white.withValues(alpha: 0.22)
+            : const Color(0xFF94A3B8).withValues(alpha: 0.36))
         : cs.outlineVariant.withValues(alpha: 0.35);
 
     Widget tile = Material(

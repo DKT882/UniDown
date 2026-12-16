@@ -37,24 +37,34 @@ class _GlassPanel extends StatelessWidget {
       );
     }
 
-    final fillColor = isDark
-        ? Colors.white.withValues(alpha: isBar ? 0.09 : 0.08)
-        : Colors.white.withValues(alpha: isBar ? 0.72 : 0.66);
+    final Gradient fillGradient = LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: isDark
+          ? [
+              Colors.white.withValues(alpha: isBar ? 0.14 : 0.13),
+              Colors.white.withValues(alpha: isBar ? 0.08 : 0.06),
+            ]
+          : [
+              const Color(0xFFDCE6F7).withValues(alpha: isBar ? 0.82 : 0.74),
+              const Color(0xFFE9EFFA).withValues(alpha: isBar ? 0.68 : 0.58),
+            ],
+    );
     final borderColor = isDark
-        ? Colors.white.withValues(alpha: 0.16)
-        : Colors.white.withValues(alpha: 0.85);
+        ? Colors.white.withValues(alpha: 0.24)
+        : const Color(0xFF94A3B8).withValues(alpha: 0.38);
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        filter: ImageFilter.blur(sigmaX: isDark ? 24 : 20, sigmaY: isDark ? 24 : 20),
         child: Container(
           padding: padding,
           decoration: BoxDecoration(
-            color: fillColor,
+            gradient: fillGradient,
             borderRadius: BorderRadius.circular(radius),
             border: isBar
-                ? Border(top: BorderSide(color: borderColor, width: 0.8))
+                ? Border(top: BorderSide(color: borderColor, width: 0.9))
                 : Border.all(color: borderColor, width: 1),
           ),
           child: child,
@@ -666,7 +676,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                       end: Alignment.bottomRight,
                       colors: isDark
                           ? const [Color(0xFF0A101E), Color(0xFF121A30), Color(0xFF19152E)]
-                          : const [Color(0xFFE7EFFC), Color(0xFFF4F7FD), Color(0xFFECE9FA)],
+                          : const [Color(0xFFD6E2F7), Color(0xFFEAF0FB), Color(0xFFE3DDF6)],
                     ),
                   ),
                   child: Stack(
@@ -1017,6 +1027,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           ),
           Expanded(
             child: ListView.builder(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               itemCount: res.items.length,
               itemBuilder: (context, idx) {
                 final item = res.items[idx];
@@ -1024,31 +1035,92 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                 final overrideTxt = (item.overrideCategory != null || item.overrideQuality != null)
                     ? ' [Override: ${item.overrideQuality ?? _playlistGlobalQual}]'
                     : '';
-                return CheckboxListTile(
-                  value: item.isAvailable && item.selected,
-                  onChanged: item.isAvailable
-                      ? (v) => setState(() => item.selected = v ?? false)
-                      : null,
-                  secondary: canOverride
-                      ? IconButton(
-                          icon: const Icon(Icons.tune),
-                          tooltip: 'Override quality/type',
-                          onPressed: () => _openItemOverrideDialog(item),
-                        )
-                      : null,
-                  title: Text(
-                    '#${item.index} ${item.title}$overrideTxt',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                final IconData fallbackIcon = item.mediaType == 'video'
+                    ? Icons.movie_outlined
+                    : (item.mediaType == 'audio'
+                        ? Icons.audiotrack_rounded
+                        : (item.mediaType == 'image' || item.mediaType == 'gif'
+                            ? Icons.image_outlined
+                            : Icons.insert_drive_file_outlined));
+                final thumbUrl = item.thumbnailUrl;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: item.isAvailable
+                          ? () => setState(() => item.selected = !item.selected)
+                          : null,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        child: Row(
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                width: 48,
+                                height: 48,
+                                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                child: (thumbUrl != null && thumbUrl.isNotEmpty)
+                                    ? Image.network(
+                                        thumbUrl,
+                                        width: 48,
+                                        height: 48,
+                                        fit: BoxFit.cover,
+                                        cacheWidth: 144,
+                                        cacheHeight: 144,
+                                        errorBuilder: (_, _, _) => Icon(fallbackIcon, size: 22),
+                                      )
+                                    : Icon(fallbackIcon, size: 22),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '#${item.index} ${item.title}$overrideTxt',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w500),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    item.isAvailable
+                                        ? [
+                                            if (item.ext != null) item.ext!.toUpperCase(),
+                                            if (item.durationSeconds != null)
+                                              _formatDuration(item.durationSeconds!),
+                                          ].join(' • ')
+                                        : (item.unavailableReason ?? 'Unavailable'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                        ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (canOverride)
+                              IconButton(
+                                icon: const Icon(Icons.tune, size: 20),
+                                tooltip: 'Override quality/type',
+                                onPressed: () => _openItemOverrideDialog(item),
+                              ),
+                            Checkbox(
+                              value: item.isAvailable && item.selected,
+                              onChanged: item.isAvailable
+                                  ? (v) => setState(() => item.selected = v ?? false)
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
-                  subtitle: item.isAvailable
-                      ? Text(
-                          [
-                            if (item.ext != null) item.ext!.toUpperCase(),
-                            if (item.durationSeconds != null) _formatDuration(item.durationSeconds!),
-                          ].join(' • '),
-                        )
-                      : Text(item.unavailableReason ?? 'Unavailable'),
                 );
               },
             ),
@@ -1094,32 +1166,72 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        if (res.thumbnailUrl != null)
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: Image.network(
-              res.thumbnailUrl!,
-              height: 190,
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => const SizedBox.shrink(),
-            ),
+        _GlassPanel(
+          enabled: widget.engine.settings.glassEffect,
+          radius: 16,
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  width: 96,
+                  height: 76,
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  child: (res.thumbnailUrl != null && res.thumbnailUrl!.isNotEmpty)
+                      ? Image.network(
+                          res.thumbnailUrl!,
+                          width: 96,
+                          height: 76,
+                          fit: BoxFit.cover,
+                          cacheWidth: 288,
+                          cacheHeight: 228,
+                          errorBuilder: (_, _, _) => const Icon(Icons.perm_media_outlined, size: 32),
+                        )
+                      : Icon(
+                          res.contentType == 'audio'
+                              ? Icons.audiotrack_rounded
+                              : (res.contentType == 'video'
+                                  ? Icons.movie_outlined
+                                  : Icons.insert_drive_file_outlined),
+                          size: 32,
+                        ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(res.platform.toUpperCase(), style: Theme.of(context).textTheme.labelMedium),
+                    const SizedBox(height: 4),
+                    Text(
+                      res.title,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                    if (res.uploader != null || res.durationSeconds != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        [
+                          if (res.uploader != null) res.uploader!,
+                          if (res.durationSeconds != null) _formatDuration(res.durationSeconds!),
+                        ].join(' • '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
           ),
-        const SizedBox(height: 14),
-        Text(res.platform.toUpperCase(), style: Theme.of(context).textTheme.labelMedium),
-        const SizedBox(height: 4),
-        Text(
-          res.title,
-          style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
         ),
-        if (res.uploader != null || res.durationSeconds != null) ...[
-          const SizedBox(height: 4),
-          Text(
-            [
-              if (res.uploader != null) 'Creator: ${res.uploader}',
-              if (res.durationSeconds != null) 'Duration: ${_formatDuration(res.durationSeconds!)}',
-            ].join('  •  '),
-          ),
-        ],
         const SizedBox(height: 16),
         if (availableCats.length > 1) ...[
           const Text('Download Type', style: TextStyle(fontWeight: FontWeight.w600)),

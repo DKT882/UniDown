@@ -84,11 +84,14 @@ class DownloadTaskCard(QFrame):
         self.progress_bar.setRange(0, 100)
         root.addWidget(self.progress_bar)
 
-        bottom = QHBoxLayout()
-        bottom.setSpacing(6)
         self.metrics_lbl = QLabel()
         self.metrics_lbl.setProperty("class", "MutedText")
-        bottom.addWidget(self.metrics_lbl, 1)
+        self.metrics_lbl.setWordWrap(True)
+        root.addWidget(self.metrics_lbl)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(6)
+        bottom.addStretch(1)
 
         self.btn_up = QPushButton("↑")
         self.btn_down = QPushButton("↓")
@@ -291,20 +294,29 @@ class DownloadManagerScreen(QWidget):
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
 
-        # Top toolbar: search, sort, batch buttons
-        toolbar = QHBoxLayout()
+        # Top toolbar: responsive 2-row search/sort + batch buttons
+        toolbar = QVBoxLayout()
         toolbar.setSpacing(8)
+        top_controls = QHBoxLayout()
+        top_controls.setSpacing(8)
 
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Search downloads by title, platform, or URL...")
+        self.search_input.setMinimumHeight(34)
         self.search_input.setClearButtonEnabled(True)
 
         self.sort_combo = QComboBox()
+        self.sort_combo.setMinimumHeight(34)
         self.sort_combo.addItem("Queue Order", "queue")
         self.sort_combo.addItem("Newest First", "newest")
         self.sort_combo.addItem("Title A-Z", "title")
         self.sort_combo.addItem("Status", "status")
 
+        top_controls.addWidget(self.search_input, 1)
+        top_controls.addWidget(self.sort_combo)
+
+        batch_row = QHBoxLayout()
+        batch_row.setSpacing(8)
         self.pause_all_btn = QPushButton("Pause All")
         self.resume_all_btn = QPushButton("Resume All")
         self.cancel_all_btn = QPushButton("Cancel All")
@@ -313,16 +325,30 @@ class DownloadManagerScreen(QWidget):
             b.setProperty("class", "SecondaryButton")
         self.cancel_all_btn.setProperty("class", "DangerButton")
 
-        toolbar.addWidget(self.search_input, 2)
-        toolbar.addWidget(self.sort_combo)
-        toolbar.addWidget(self.pause_all_btn)
-        toolbar.addWidget(self.resume_all_btn)
-        toolbar.addWidget(self.cancel_all_btn)
-        toolbar.addWidget(self.clear_done_btn)
+        batch_row.addWidget(self.pause_all_btn)
+        batch_row.addWidget(self.resume_all_btn)
+        batch_row.addWidget(self.cancel_all_btn)
+        batch_row.addWidget(self.clear_done_btn)
+        batch_row.addStretch(1)
+
+        toolbar.addLayout(top_controls)
+        toolbar.addLayout(batch_row)
         root.addLayout(toolbar)
 
-        # Filter pills
-        filter_row = QHBoxLayout()
+        # Scrollable horizontal filter pills for small windows
+        filter_scroll = QScrollArea()
+        filter_scroll.setWidgetResizable(True)
+        filter_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        filter_scroll.setStyleSheet("background: transparent;")
+        filter_scroll.viewport().setAutoFillBackground(False)
+        filter_scroll.viewport().setStyleSheet("background: transparent;")
+        filter_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        filter_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        filter_scroll.setFixedHeight(44)
+        filter_holder = QWidget()
+        filter_holder.setStyleSheet("background: transparent;")
+        filter_row = QHBoxLayout(filter_holder)
+        filter_row.setContentsMargins(0, 2, 0, 2)
         filter_row.setSpacing(6)
         self._filter_buttons: dict[str, QPushButton] = {}
         filters = [
@@ -344,12 +370,18 @@ class DownloadManagerScreen(QWidget):
             self._filter_buttons[key] = btn
             filter_row.addWidget(btn)
         filter_row.addStretch(1)
-        root.addLayout(filter_row)
+        filter_scroll.setWidget(filter_holder)
+        root.addWidget(filter_scroll)
 
         # Scrollable cards list
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setStyleSheet("background: transparent;")
+        self.scroll.viewport().setAutoFillBackground(False)
+        self.scroll.viewport().setStyleSheet("background: transparent;")
         self.list_container = QWidget()
+        self.list_container.setStyleSheet("background: transparent;")
         self.cards_layout = QVBoxLayout(self.list_container)
         self.cards_layout.setContentsMargins(0, 0, 4, 0)
         self.cards_layout.setSpacing(10)

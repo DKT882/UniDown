@@ -33,14 +33,15 @@ class HomeScreen(QWidget):
         self._active_anims: list[QPropertyAnimation] = []
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(32, 32, 32, 32)
+        outer.setContentsMargins(20, 20, 20, 20)
         outer.addStretch(2)
 
         self.hero_card = QFrame()
         self.hero_card.setProperty("class", "Card")
+        self.hero_card.setMinimumWidth(600)
         self.hero_card.setMaximumWidth(820)
         center_col = QVBoxLayout(self.hero_card)
-        center_col.setContentsMargins(32, 28, 32, 28)
+        center_col.setContentsMargins(24, 24, 24, 24)
         center_col.setAlignment(Qt.AlignmentFlag.AlignCenter)
         center_col.setSpacing(14)
 
@@ -53,6 +54,7 @@ class HomeScreen(QWidget):
         )
         self.subtitle_label.setProperty("class", "MutedText")
         self.subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.subtitle_label.setWordWrap(True)
         self.subtitle_label.setStyleSheet("font-size: 14px;")
 
         # Centered input + single dynamic action button
@@ -62,8 +64,9 @@ class HomeScreen(QWidget):
         self.url_input = QLineEdit()
         self.url_input.setObjectName("UrlInput")
         self.url_input.setPlaceholderText("Paste any media or file link here...")
-        self.url_input.setMinimumWidth(480)
+        self.url_input.setMinimumWidth(240)
         self.url_input.setMaximumWidth(660)
+        self.url_input.setMinimumHeight(46)
         self.url_input.setClearButtonEnabled(True)
         self.url_input.setFocus()
 
@@ -73,10 +76,8 @@ class HomeScreen(QWidget):
         self.action_btn.setMinimumWidth(168)
         self.action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        input_row.addStretch(1)
-        input_row.addWidget(self.url_input, 4)
+        input_row.addWidget(self.url_input, 1)
         input_row.addWidget(self.action_btn)
-        input_row.addStretch(1)
 
         # Inline non-blocking error banner + expandable diagnostics
         self.error_container = QWidget()

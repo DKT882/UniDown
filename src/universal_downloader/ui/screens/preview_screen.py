@@ -62,7 +62,12 @@ class ContentPreviewScreen(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("background: transparent;")
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.viewport().setStyleSheet("background: transparent;")
         content = QWidget()
+        content.setStyleSheet("background: transparent;")
         content_layout = QVBoxLayout(content)
         content_layout.setSpacing(16)
         content_layout.setContentsMargins(0, 0, 8, 0)
@@ -75,7 +80,7 @@ class ContentPreviewScreen(QWidget):
         header_layout.setSpacing(18)
 
         self.thumb_label = QLabel("No Preview")
-        self.thumb_label.setFixedSize(260, 146)
+        self.thumb_label.setFixedSize(200, 114)
         self.thumb_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.thumb_label.setStyleSheet(
             "border-radius: 8px; background-color: rgba(128,128,128,0.12);"
@@ -120,6 +125,7 @@ class ContentPreviewScreen(QWidget):
         cat_l.setContentsMargins(0, 0, 0, 0)
         cat_l.addWidget(QLabel("Download Category:"))
         self.category_combo = QComboBox()
+        self.category_combo.setMinimumHeight(34)
         cat_l.addWidget(self.category_combo, 1)
         opt_layout.addWidget(self.category_row)
 
@@ -129,6 +135,7 @@ class ContentPreviewScreen(QWidget):
         fmt_l.setContentsMargins(0, 0, 0, 0)
         fmt_l.addWidget(QLabel("Format:"))
         self.format_combo = QComboBox()
+        self.format_combo.setMinimumHeight(34)
         fmt_l.addWidget(self.format_combo, 1)
         opt_layout.addWidget(self.format_row)
 
@@ -138,6 +145,7 @@ class ContentPreviewScreen(QWidget):
         qual_l.setContentsMargins(0, 0, 0, 0)
         qual_l.addWidget(QLabel("Quality:"))
         self.quality_combo = QComboBox()
+        self.quality_combo.setMinimumHeight(34)
         qual_l.addWidget(self.quality_combo, 1)
         opt_layout.addWidget(self.quality_row)
 
@@ -147,6 +155,7 @@ class ContentPreviewScreen(QWidget):
         bit_l.setContentsMargins(0, 0, 0, 0)
         bit_l.addWidget(QLabel("Audio Bitrate:"))
         self.bitrate_combo = QComboBox()
+        self.bitrate_combo.setMinimumHeight(34)
         bit_l.addWidget(self.bitrate_combo, 1)
         opt_layout.addWidget(self.bitrate_row)
 

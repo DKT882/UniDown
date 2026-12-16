@@ -7,10 +7,11 @@ from PySide6.QtCore import (
     QByteArray,
     QModelIndex,
     QPersistentModelIndex,
+    QSize,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -102,17 +103,25 @@ class PlaylistItemModel(QAbstractListModel):
         if role == Qt.ItemDataRole.CheckStateRole:
             is_checked = item.selected and item.is_available
             return Qt.CheckState.Checked if is_checked else Qt.CheckState.Unchecked
-        if role == Qt.ItemDataRole.DecorationRole and item.thumbnail_url:
-            pix = self._thumbs.get(item.thumbnail_url)
-            if pix is not None:
-                return pix
-            raw = self._controller.request_thumbnail(item.thumbnail_url)
-            if raw is not None:
-                loaded = self._make_thumb_pixmap(raw)
-                if loaded is not None:
-                    self._thumbs[item.thumbnail_url] = loaded
-                    return loaded
+        if role == Qt.ItemDataRole.DecorationRole:
+            if item.thumbnail_url:
+                pix = self._thumbs.get(item.thumbnail_url)
+                if pix is not None:
+                    return pix
+                raw = self._controller.request_thumbnail(item.thumbnail_url)
+                if raw is not None:
+                    loaded = self._make_thumb_pixmap(raw)
+                    if loaded is not None:
+                        self._thumbs[item.thumbnail_url] = loaded
+                        return loaded
+            return self._placeholder_thumb()
         return None
+
+    @staticmethod
+    def _placeholder_thumb() -> QPixmap:
+        pix = QPixmap(72, 44)
+        pix.fill(QColor(128, 138, 160, 45))
+        return pix
 
     def setData(
         self,
@@ -174,12 +183,15 @@ class PlaylistItemModel(QAbstractListModel):
         pix = QPixmap()
         if not pix.loadFromData(data):
             return None
-        return pix.scaled(
-            80,
-            45,
-            Qt.AspectRatioMode.KeepAspectRatio,
+        scaled = pix.scaled(
+            72,
+            44,
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
             Qt.TransformationMode.SmoothTransformation,
         )
+        x = max(0, (scaled.width() - 72) // 2)
+        y = max(0, (scaled.height() - 44) // 2)
+        return scaled.copy(x, y, min(72, scaled.width()), min(44, scaled.height()))
 
 
 class _ItemOverrideDialog(QDialog):
@@ -301,22 +313,28 @@ class PlaylistScreen(QWidget):
         hdr_l.addLayout(hdr_info, 1)
         root.addWidget(header_card)
 
-        # Global options bar
+        # Global options bar (2 compact responsive rows)
         controls_card = QFrame()
         controls_card.setProperty("class", "Card")
-        ctrl_l = QHBoxLayout(controls_card)
-        ctrl_l.setContentsMargins(14, 10, 14, 10)
-        ctrl_l.setSpacing(10)
+        ctrl_outer = QVBoxLayout(controls_card)
+        ctrl_outer.setContentsMargins(14, 10, 14, 10)
+        ctrl_outer.setSpacing(8)
 
-        ctrl_l.addWidget(QLabel("Global Format:"))
+        ctrl_top = QHBoxLayout()
+        ctrl_top.setSpacing(10)
+        ctrl_top.addWidget(QLabel("Global Format:"))
         self.global_format_combo = QComboBox()
-        ctrl_l.addWidget(self.global_format_combo)
+        self.global_format_combo.setMinimumHeight(34)
+        ctrl_top.addWidget(self.global_format_combo, 1)
 
         self.global_quality_label = QLabel("Quality:")
         self.global_quality_combo = QComboBox()
-        ctrl_l.addWidget(self.global_quality_label)
-        ctrl_l.addWidget(self.global_quality_combo)
+        self.global_quality_combo.setMinimumHeight(34)
+        ctrl_top.addWidget(self.global_quality_label)
+        ctrl_top.addWidget(self.global_quality_combo, 1)
 
+        ctrl_btns = QHBoxLayout()
+        ctrl_btns.setSpacing(8)
         self.apply_global_btn = QPushButton("Apply to Selected")
         self.apply_global_btn.setProperty("class", "SecondaryButton")
         self.select_all_btn = QPushButton("Select All")
@@ -326,17 +344,21 @@ class PlaylistScreen(QWidget):
         self.override_item_btn = QPushButton("Override Highlighted")
         self.override_item_btn.setProperty("class", "SecondaryButton")
 
-        ctrl_l.addStretch(1)
-        ctrl_l.addWidget(self.apply_global_btn)
-        ctrl_l.addWidget(self.override_item_btn)
-        ctrl_l.addWidget(self.select_all_btn)
-        ctrl_l.addWidget(self.deselect_all_btn)
+        ctrl_btns.addWidget(self.apply_global_btn)
+        ctrl_btns.addWidget(self.override_item_btn)
+        ctrl_btns.addStretch(1)
+        ctrl_btns.addWidget(self.select_all_btn)
+        ctrl_btns.addWidget(self.deselect_all_btn)
+
+        ctrl_outer.addLayout(ctrl_top)
+        ctrl_outer.addLayout(ctrl_btns)
         root.addWidget(controls_card)
 
         # Virtualized list view for items
         self.model = PlaylistItemModel(controller, self)
         self.list_view = QListView()
         self.list_view.setModel(self.model)
+        self.list_view.setIconSize(QSize(72, 44))
         self.list_view.setUniformItemSizes(True)
         self.list_view.setSpacing(4)
         root.addWidget(self.list_view, 1)

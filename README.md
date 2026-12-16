@@ -10,6 +10,34 @@ Download the ready-to-use installers from the [**Latest GitHub Release**](https:
 
 ---
 
+## Screenshots
+
+### Desktop (Windows / Linux / macOS)
+
+| Home (Dark Frosted Fog) | Video & Format Preview |
+| :---: | :---: |
+| ![Desktop Home](docs/screenshots/desktop/01_home_dark_glass.png) | ![Desktop Preview](docs/screenshots/desktop/02_preview_video_formats.png) |
+
+| Carousel & Playlist Thumbnails | Download Manager |
+| :---: | :---: |
+| ![Desktop Playlist](docs/screenshots/desktop/03_playlist_carousel_thumbnails.png) | ![Desktop Downloads](docs/screenshots/desktop/04_downloads_manager.png) |
+
+| Compact Settings (Dark Fog Glass) | Settings (Light Glass) |
+| :---: | :---: |
+| ![Desktop Settings Dark](docs/screenshots/desktop/05_settings_dark_glass_compact.png) | ![Desktop Settings Light](docs/screenshots/desktop/06_settings_light_glass.png) |
+
+### Android Mobile App
+
+| Home (Dark Fog) | Carousel Thumbnails | Video Formats |
+| :---: | :---: | :---: |
+| ![Android Home](docs/screenshots/android/01_home_dark_glass.png) | ![Android Carousel](docs/screenshots/android/02_carousel_thumbnails.png) | ![Android Preview](docs/screenshots/android/03_video_formats_preview.png) |
+
+| Downloads Manager | Settings (Dark Fog) | Settings (Light Glass) |
+| :---: | :---: | :---: |
+| ![Android Downloads](docs/screenshots/android/04_downloads_list.png) | ![Android Settings Dark](docs/screenshots/android/05_settings_dark_glass.png) | ![Android Settings Light](docs/screenshots/android/06_settings_light_glass.png) |
+
+---
+
 ## Key Features
 
 - **Minimal Landing Experience**: Centered URL input with a dynamic `"Paste from Clipboard"` / `"Search"` button, URL validation, and non-blocking asynchronous analysis.

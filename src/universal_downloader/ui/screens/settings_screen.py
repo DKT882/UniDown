@@ -13,11 +13,14 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QTabWidget,
     QTextEdit,
@@ -65,14 +68,15 @@ class SettingsScreen(QWidget):
         self.general_tab = QWidget()
         self.downloads_tab = QWidget()
         self.advanced_tab = QWidget()
-        self.tabs.addTab(self.general_tab, "General")
-        self.tabs.addTab(self.downloads_tab, "Downloads")
-        self.tabs.addTab(self.advanced_tab, "Advanced")
+        self.tabs.addTab(self._wrap_scroll_tab(self.general_tab), "General")
+        self.tabs.addTab(self._wrap_scroll_tab(self.downloads_tab), "Downloads")
+        self.tabs.addTab(self._wrap_scroll_tab(self.advanced_tab), "Advanced")
         root.addWidget(self.tabs, 1)
 
         self._build_general_tab()
         self._build_downloads_tab()
         self._build_advanced_tab()
+        self._enforce_min_control_heights(self)
 
         footer = QHBoxLayout()
         self.status_label = QLabel()
@@ -97,8 +101,29 @@ class SettingsScreen(QWidget):
         if self._controller.latest_update_info is not None:
             self._on_update_checked(self._controller.latest_update_info)
 
+    @staticmethod
+    def _wrap_scroll_tab(content: QWidget) -> QScrollArea:
+        content.setStyleSheet("background: transparent;")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("background: transparent;")
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.viewport().setStyleSheet("background: transparent;")
+        scroll.setWidget(content)
+        return scroll
+
+    @staticmethod
+    def _enforce_min_control_heights(container: QWidget) -> None:
+        for w in container.findChildren(QWidget):
+            if isinstance(w, (QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPushButton)):
+                w.setMinimumHeight(max(w.minimumHeight(), 34))
+            if isinstance(w, (QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox)):
+                w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
     def _build_general_tab(self) -> None:
         form = QFormLayout(self.general_tab)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.setContentsMargins(18, 18, 18, 18)
         form.setSpacing(12)
 
@@ -117,7 +142,9 @@ class SettingsScreen(QWidget):
         self.auto_categorize_chk = QCheckBox(
             "Automatically organize downloads into category folders (Videos, Audio, etc.)"
         )
-        self.playlist_folders_chk = QCheckBox("Create dedicated folders for playlists & galleries")
+        self.playlist_folders_chk = QCheckBox(
+            "Create dedicated folders for playlists and galleries"
+        )
         self.template_edit = QLineEdit()
         self.template_edit.setPlaceholderText("{title}")
 
@@ -138,6 +165,7 @@ class SettingsScreen(QWidget):
         update_row = QHBoxLayout()
         self.update_status_lbl = QLabel(f"Current version: v{APP_VERSION}")
         self.update_status_lbl.setProperty("class", "MutedText")
+        self.update_status_lbl.setWordWrap(True)
         self.check_updates_btn = QPushButton("Check for Updates")
         self.check_updates_btn.setProperty("class", "SecondaryButton")
         self.check_updates_btn.clicked.connect(self._on_check_updates)
@@ -149,7 +177,7 @@ class SettingsScreen(QWidget):
         update_row.addWidget(self.open_update_btn)
 
         self.glass_effect_chk = QCheckBox("Enable glass effect (translucent frosted panels)")
-        self.animations_chk = QCheckBox("Enable UI animations (smooth transitions & fades)")
+        self.animations_chk = QCheckBox("Enable UI animations (smooth transitions, fades)")
         bg_row = QHBoxLayout()
         self.custom_bg_edit = QLineEdit()
         self.custom_bg_edit.setPlaceholderText("Default ambient backdrop (choose PNG/JPG image)")
@@ -183,6 +211,7 @@ class SettingsScreen(QWidget):
 
     def _build_downloads_tab(self) -> None:
         form = QFormLayout(self.downloads_tab)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.setContentsMargins(18, 18, 18, 18)
         form.setSpacing(12)
 
@@ -238,6 +267,7 @@ class SettingsScreen(QWidget):
 
     def _build_advanced_tab(self) -> None:
         form = QFormLayout(self.advanced_tab)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.setContentsMargins(18, 18, 18, 18)
         form.setSpacing(12)
 

@@ -36,7 +36,7 @@ class _TokenBucket {
 
 /// Persistent multi-connection download engine with network recovery, speed limits, and MediaMuxer merging.
 class MobileDownloadEngine {
-  static const String appVersion = '1.0.09';
+  static const String appVersion = '1.0.10';
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/DKT882/UniDown/releases/latest';
   static const String releasesPageUrl = 'https://github.com/DKT882/UniDown/releases/latest';
